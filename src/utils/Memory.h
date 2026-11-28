@@ -18,7 +18,13 @@ namespace Memory
     // Converts an address found by ScanGame to an RVA.
     inline uintptr_t ToRva(uintptr_t address) { return address ? address - g_gameBase : 0; }
 
-    // Resolves a RIP-relative displacement at `instructionAddress + 1` to its absolute target.
+    // Decodes one x86-64 instruction with Capstone. `text` receives "mnemonic operands";
+    // `target` receives a branch target or RIP-relative memory target when present.
+    bool Disassemble(uintptr_t address, char* text, size_t textSize,
+                     uintptr_t* target = nullptr);
+
+    // Resolves a RIP-relative displacement at `instructionAddress` to its absolute target.
+    // Uses Capstone first, then a small manual fallback for malformed/short instructions.
     uintptr_t FollowRipRelative(uintptr_t instructionAddress);
 
     // Finds the game module and caches base/size in common.h globals.

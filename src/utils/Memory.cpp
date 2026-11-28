@@ -1,13 +1,28 @@
 #include "Memory.h"
 
+#include <cstdio>
 #include <cstring>
 #include <psapi.h>
 
+#include <capstone/capstone.h>
 #include <libhat/scanner.hpp>
 #include <libhat/signature.hpp>
 
 namespace Memory
 {
+    namespace
+    {
+        constexpr size_t kMaxInstructionBytes = 16;
+
+        size_t ReadableInstructionLength(uintptr_t address)
+        {
+            size_t length = kMaxInstructionBytes;
+            while (length > 1 && !CanRead(reinterpret_cast<const void*>(address), length))
+                --length;
+            return CanRead(reinterpret_cast<const void*>(address), 1) ? length : 0;
+        }
+    }
+
     bool LocateGameModule()
     {
         g_gameModule = GetModuleHandleW(L"Minecraft.Windows.exe");
@@ -46,8 +61,72 @@ namespace Memory
         return Scan(g_gameBase, g_gameSize, pattern);
     }
 
+    bool Disassemble(uintptr_t address, char* text, size_t textSize, uintptr_t* target)
+    {
+        if (target) *target = 0;
+        if (text && textSize) text[0] = '\0';
+
+        const size_t maxLength = ReadableInstructionLength(address);
+        if (!maxLength) return false;
+
+        csh handle = 0;
+        if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK) return false;
+        cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON);
+
+        cs_insn* insn = cs_malloc(handle);
+        if (!insn)
+        {
+            cs_close(&handle);
+            return false;
+        }
+
+        const uint8_t* code = reinterpret_cast<const uint8_t*>(address);
+        size_t size = maxLength;
+        uint64_t insnAddress = address;
+        const bool ok = cs_disasm_iter(handle, &code, &size, &insnAddress, insn);
+
+        if (ok)
+        {
+            if (text && textSize)
+                std::snprintf(text, textSize, "%s %s", insn->mnemonic, insn->op_str);
+
+            if (target && insn->detail)
+            {
+                const cs_x86& x86 = insn->detail->x86;
+                const bool isBranch = insn->id == X86_INS_CALL || insn->id == X86_INS_LCALL ||
+                                      insn->id == X86_INS_JMP || insn->id == X86_INS_LJMP ||
+                                      (insn->mnemonic[0] == 'j' && insn->mnemonic[1] != '\0');
+
+                for (uint16_t i = 0; i < x86.op_count; ++i)
+                {
+                    const cs_x86_op& op = x86.operands[i];
+                    if (isBranch && op.type == X86_OP_IMM)
+                    {
+                        *target = static_cast<uintptr_t>(op.imm);
+                        break;
+                    }
+                    if (op.type == X86_OP_MEM && op.mem.base == X86_REG_RIP)
+                    {
+                        *target = static_cast<uintptr_t>(
+                            insn->address + insn->size +
+                            static_cast<uint64_t>(static_cast<int64_t>(op.mem.disp)));
+                        break;
+                    }
+                }
+            }
+        }
+
+        cs_free(insn, 1);
+        cs_close(&handle);
+        return ok;
+    }
+
     uintptr_t FollowRipRelative(uintptr_t instructionAddress)
     {
+        uintptr_t capstoneTarget = 0;
+        if (Disassemble(instructionAddress, nullptr, 0, &capstoneTarget) && capstoneTarget)
+            return capstoneTarget;
+
         if (!CanRead(reinterpret_cast<const void*>(instructionAddress), 15)) return 0;
         const auto* bytes = reinterpret_cast<const uint8_t*>(instructionAddress);
 

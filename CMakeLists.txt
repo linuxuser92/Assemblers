@@ -7,16 +7,18 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_definitions(-DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN)
 
-set(DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps" CACHE PATH "Folder containing imgui and MinHook")
+set(DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps" CACHE PATH "Folder containing imgui, MinHook, libhat and Capstone")
 set(IMGUI_DIR "${DEPS_DIR}/imgui")
 set(MINHOOK_DIR "${DEPS_DIR}/MinHook")
 set(LIBHAT_DIR "${DEPS_DIR}/libhat")
+set(CAPSTONE_DIR "${DEPS_DIR}/capstone")
 
 foreach(required
         "${IMGUI_DIR}/imgui.cpp"
         "${IMGUI_DIR}/backends/imgui_impl_dx12.cpp"
         "${MINHOOK_DIR}/src/Hook.c"
-        "${LIBHAT_DIR}/include/libhat/scanner.hpp")
+        "${LIBHAT_DIR}/include/libhat/scanner.hpp"
+        "${CAPSTONE_DIR}/include/capstone/capstone.h")
     if(NOT EXISTS "${required}")
         message(FATAL_ERROR "Missing dependency: ${required}\nSee README.md -> Dependencies")
     endif()
@@ -29,6 +31,17 @@ set(LIBHAT_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LIBHAT_INSTALL_TARGET OFF CACHE BOOL "" FORCE)
 set(LIBHAT_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${LIBHAT_DIR}" "${CMAKE_BINARY_DIR}/libhat_build")
+
+# Capstone is vendored and x86-only: this mod targets Windows x64 specifically.
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_CSTEST OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_INSTALL OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_ARCHITECTURE_DEFAULT OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_X86_SUPPORT ON CACHE BOOL "" FORCE)
+add_subdirectory("${CAPSTONE_DIR}" "${CMAKE_BINARY_DIR}/capstone_build")
 
 set(SOURCES
     src/main.cpp
@@ -75,6 +88,7 @@ target_include_directories(BedrockMenu PRIVATE
 target_link_libraries(BedrockMenu PRIVATE
     minhook
     libhat::libhat
+    capstone_static
     d3d12
     dxgi
     dxguid
@@ -93,5 +107,5 @@ if(BUILD_TESTS)
 
     add_executable(UnitTests tests/UnitTests.cpp src/common.cpp src/utils/Memory.cpp)
     target_include_directories(UnitTests PRIVATE src "${IMGUI_DIR}")
-    target_link_libraries(UnitTests PRIVATE psapi libhat::libhat)
+    target_link_libraries(UnitTests PRIVATE psapi libhat::libhat capstone_static)
 endif()

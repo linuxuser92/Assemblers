@@ -1,8 +1,8 @@
 # Assemblers: Minecraft Mod menu for debug overlay
 
 A **single-player-only** mod menu / debug overlay for **Minecraft Bedrock Edition (Windows)**.
-It hooks D3D12 through MinHook, renders its UI with Dear ImGui (D3D12 backend), and draws ESP
-directly through the game's command queue.
+It hooks D3D12 through MinHook, uses libhat and Capstone for offset analysis, renders its UI with
+Dear ImGui (D3D12 backend), and draws ESP directly through the game's command queue.
 
 The in-game menu, overlay marker, and debug console are named **Assemblers**. The DLL, log, and
 config files keep their `BedrockMenu.*` names so existing loaders and setups keep working.
@@ -68,17 +68,22 @@ This is experimental software. Read this before reporting an issue:
 
 ## Dependencies
 
-The required sources are vendored in `deps/imgui`, `deps/MinHook`, and `deps/libhat`, so the
-project builds without extra setup. CMake 3.23+ is required by libhat. To update them later:
+The required sources are vendored in `deps/imgui`, `deps/MinHook`, `deps/libhat`, and
+`deps/capstone`, so the project builds without extra setup. CMake 3.23+ is required by libhat.
+Capstone is vendored as an x86-only static library. To update them later:
 
 ```powershell
 git clone https://github.com/ocornut/imgui.git deps/imgui
 git clone https://github.com/TsudaKageyu/minhook.git deps/MinHook
 git clone --branch v0.11.1 --depth 1 https://github.com/BasedInc/libhat.git deps/libhat
+git clone --branch 5.0.9 --depth 1 https://github.com/capstone-engine/capstone.git deps/capstone
 ```
 
 `libhat` provides the SIMD signature scanner used by `Memory::Scan` and `Memory::ScanGame`.
 Its pattern syntax is backwards-compatible with the old `??` wildcard format.
+
+`Capstone` decodes x86-64 instructions for `Memory::Disassemble` and RIP-relative target
+resolution. It is only used for offset/pattern analysis, never on the per-frame render path.
 
 Use an ImGui release that has `backends/imgui_impl_dx12.cpp` and the **new**
 `ImGui_ImplDX12_Init(device, numFrames, format, srvHeap, cpuHandle, gpuHandle)` signature
@@ -308,7 +313,7 @@ The code is deliberately defensive: unset offsets are skipped and logged rather 
 src/main.cpp              DllMain, init/unload thread, console + log
 src/common.*              logging, module paths, shared includes
 src/config/Config.*       INI-backed settings
-src/utils/Memory.*        libhat SIMD pattern scanning, RIP-relative resolution
+src/utils/Memory.*        libhat SIMD pattern scanning, Capstone disassembly, RIP-relative resolution
 src/sdk/Offsets.*         version-specific addresses/offsets (INI)
 src/sdk/Game.*            entity list, camera, world-to-screen projection
 src/render/Renderer.*     ImGui + D3D12 device/RTV/SRV, command list

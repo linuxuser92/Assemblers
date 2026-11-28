@@ -1,6 +1,7 @@
 #include "common.h"
 #include "utils/Memory.h"
 
+#include <cstring>
 #include <iostream>
 
 namespace
@@ -35,6 +36,13 @@ int main()
     const unsigned char callCode[] = { 0xE8, 0x10, 0x00, 0x00, 0x00 };
     Check(Memory::FollowRipRelative(reinterpret_cast<uintptr_t>(callCode)) ==
           reinterpret_cast<uintptr_t>(callCode) + 5 + 0x10, "RIP-relative resolution (5-byte call)");
+
+    char disasm[128] = {};
+    uintptr_t disasmTarget = 0;
+    Check(Memory::Disassemble(found, disasm, sizeof(disasm), &disasmTarget),
+          "Capstone decodes one x86-64 instruction");
+    Check(std::strstr(disasm, "mov") != nullptr, "Capstone instruction text");
+    Check(disasmTarget == found + 7 + 0x10, "Capstone resolves RIP-relative target");
     Check(ParseInt("0x1234") == 0x1234, "hex parsing");
     Check(ParseInt("42") == 42, "decimal parsing");
     Check(CanRead(code, sizeof(code)), "CanRead on own memory");
