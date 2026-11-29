@@ -22,17 +22,13 @@ This is experimental software. Read this before reporting an issue:
 - **Offsets are version-specific and not bundled.** Every game update changes them. A feature
   showing `MISSING` in the menu stays disabled until you fill in the matching `[Addresses]` /
   `[Offsets]` values or run **Auto-detect** successfully.
-- **Fly uses `Offsets.EntityVelocity` by default.** When it is missing, enabling Fly starts a
-  velocity scan that works from any menu column: **release `Space`, then press and hold it once**.
-  The scan now keeps zero-velocity candidates (the old filter discarded them), validates both
-  samples, rejects impossible deltas, and weights vertical change, so a normal jump identifies the
-  offset. On a fresh launch it retries quietly until the player is ready instead of wasting the
-  prompt with a 0-candidate scan. If velocity genuinely cannot be found,
-  **Detect position (fallback)** in the Offsets window can set `EntityPosition`: the mod then
-  re-asserts your Y after each tick, **hold `Space` to climb, release it to hover**. The
-  configured `FlySpeed` magnitude is used, so a negative value still climbs. Position detection
-  no longer guesses by vector size — it must match a real player candidate or your entered
-  coordinates, avoiding bogus offsets such as `0x1A0` with `Y=0`. Check the `F9` log for
+- **Fly is position-only.** It needs `Addresses.LocalPlayer` and `Offsets.EntityPosition`; it
+  never writes `EntityVelocity` and does not use an ability/CanFly flag. Hold **`Space`** to
+  climb, hold **`Ctrl`** to descend, and release both to hover. The configured `FlySpeed`
+  magnitude is used, so a negative value still moves in the expected direction.
+  `EntityVelocity` is now only used by the separate **Speed multiplier** feature. Position
+  detection no longer guesses by vector size — it must match a real player candidate or your
+  entered coordinates, avoiding bogus offsets such as `0x1A0` with `Y=0`. Check the `F9` log for
   `AutoDetect:` lines if detection fails.
 - **ESP requires several values:** `LocalPlayer`, `Level` (or `Patterns.Level`),
   `LevelEntityList`, `EntityPosition`, `Camera` (or `Patterns.Camera`), and `ViewProj`. Missing ones
@@ -222,19 +218,21 @@ and reload them live (the tick hook is refreshed automatically). The same tab ha
 section: enable Minecraft's coordinate display, enter your current X/Y/Z, then click **One-click
 full setup**. It finds `LocalPlayer`, auto-detects a matching `EntityPosition` independently of ESP
 success, applies every ESP offset it can (`Level`, `LevelEntityList`, `EntityListStride`, `Camera`,
-`ViewProj`, `MatrixTransposed`), and always prompts you to release then press `Space` once when
-`EntityVelocity` is still missing. Everything is applied automatically.
-The individual **Scan for LocalPlayer**, **Detect position (fallback)**, **Detect all ESP offsets**, and
+`ViewProj`, `MatrixTransposed`), and sets `EntityPosition` for Fly. Everything is applied
+automatically when detection succeeds.
+The individual **Scan for LocalPlayer**, **Detect position (Fly)**, **Detect all ESP offsets**, and
 **Detect velocity** buttons remain available if you want to run the steps manually or pick a
-different candidate. Enabling Fly with `EntityVelocity` missing starts the velocity scan first;
-position detection is available as a fallback but is no longer guessed from arbitrary large vectors.
+different candidate. Enabling Fly with `EntityPosition` missing tries position detection once;
+velocity detection remains available only for the Speed multiplier feature and is no longer
+guessed from arbitrary large vectors.
 All addresses are **RVAs relative to the Minecraft module base** — ASLR is handled automatically.
 If a value is `0`, that feature is simply disabled. The menu now shows green `OK` / red `MISSING`
 statuses for each requirement, so you can see exactly what is holding a feature back.
 
 | Feature | Required INI values |
 | --- | --- |
-| Fly / speed | `Addresses.LocalPlayer`, `Offsets.EntityVelocity` (or `Offsets.EntityPosition` for fly only) |
+| Fly | `Addresses.LocalPlayer`, `Offsets.EntityPosition` |
+| Speed multiplier | `Addresses.LocalPlayer`, `Offsets.EntityVelocity` |
 | No fall damage | `Addresses.LocalPlayer`, `Offsets.EntityOnGround` |
 | ESP | `Addresses.LocalPlayer`, `Addresses.Level` (or `Patterns.Level`), `Offsets.LevelEntityList`, `Offsets.EntityPosition`, `Patterns.Camera` (or `Addresses.Camera`), `Offsets.ViewProj` |
 | ESP health bars | `Offsets.EntityHealth` (optional — bars are hidden when missing) |
@@ -272,7 +270,7 @@ LevelEntityList=0x0
 LevelTime=0x0
 ; Offsets from the Player/Entity object
 EntityPosition=0x0
-EntityVelocity=0x0     ; Vec3, used by fly/speed
+EntityVelocity=0x0     ; Vec3, used by speed multiplier only
 EntityOnGround=0x0     ; bool, used by no-fall-damage
 EntityHealth=0x0       ; float, optional ESP health bars
 EntityName=0x0

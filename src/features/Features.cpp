@@ -53,16 +53,12 @@ void Features::ApplyTick()
     const uintptr_t address = player.Address();
     if (!address) return;
 
-    const bool jumpHeld = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-
-    if ((s.fly || s.speedMultiplier != 1.0f) && g_offsets.entityVelocity)
+    // Fly no longer writes velocity. Speed multiplier remains a separate velocity feature.
+    if (s.speedMultiplier != 1.0f && g_offsets.entityVelocity)
     {
         Vec3 velocity{};
         if (player.Velocity(velocity))
         {
-            // UI says "hold jump": only override vertical velocity while Space is down.
-            // Use the magnitude so a negative configured speed still climbs.
-            if (s.fly && jumpHeld) velocity.y = std::fabs(s.flySpeed);
             velocity.x *= s.speedMultiplier;
             velocity.z *= s.speedMultiplier;
             if (std::isfinite(velocity.x) && std::isfinite(velocity.y) && std::isfinite(velocity.z))
@@ -80,9 +76,9 @@ void Features::ApplyTickPost()
 {
     const auto& s = Config::g_settings;
 
-    // Position mode is only used when velocity mode is unavailable. Velocity writes must stay
-    // in ApplyTick (before physics); position writes must happen after physics.
-    if (!s.fly || g_offsets.entityVelocity || !g_offsets.entityPosition)
+    // Fly is position-only: it never needs EntityVelocity or an ability/CanFly flag.
+    // Position is re-asserted after physics so gravity cannot cancel the climb.
+    if (!s.fly || !g_offsets.entityPosition)
     {
         s_positionFlyActive = false;
         s_positionFlyLast = 0;
@@ -106,18 +102,22 @@ void Features::ApplyTickPost()
     else
     {
         s_positionFlyY = position.y;
-        Log("Fly position mode engaged at Y=%.2f (offset 0x%llX)",
+        Log("Fly (position mode) engaged at Y=%.2f (offset 0x%llX)",
             position.y, static_cast<unsigned long long>(g_offsets.entityPosition));
     }
 
-    if ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0)
+    const bool climb = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+    const bool descend = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (climb || descend)
     {
-        // Use the magnitude so a negative configured speed still climbs while Space is held.
-        s_positionFlyY += std::fabs(s.flySpeed) * delta * 20.0f;
+        // Use the magnitude so a negative configured speed still moves in the expected direction.
+        const float step = std::fabs(s.flySpeed) * delta * 20.0f;
+        s_positionFlyY += climb ? step : -step;
     }
 
     position.y = s_positionFlyY;
-    if (std::isfinite(position.y)) WriteValue(address, position);
+    if (std::isfinite(position.y))
+        WriteValue(address + g_offsets.entityPosition, position);
 
     s_positionFlyActive = true;
     s_positionFlyPlayer = address;

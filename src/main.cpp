@@ -48,9 +48,10 @@ static DWORD WINAPI InitializeThread(LPVOID)
         warnMissing(g_offsets.tickFunction != 0,
                     "[Addresses] Tick is 0x0; fly/speed will use the frame fallback.");
         warnMissing(g_offsets.entityVelocity != 0,
-                    "[Offsets] EntityVelocity is 0x0; fly/speed cannot work.");
+                    "[Offsets] EntityVelocity is 0x0; speed multiplier cannot work "
+                    "(Fly does not need it).");
         warnMissing(g_offsets.entityPosition != 0,
-                    "[Offsets] EntityPosition is 0x0; ESP cannot work.");
+                    "[Offsets] EntityPosition is 0x0; Fly and ESP cannot work.");
         warnMissing(g_offsets.levelPointer != 0 && g_offsets.levelEntityList != 0,
                     "[Addresses] Level/[Offsets] LevelEntityList missing; ESP cannot enumerate entities.");
         warnMissing(g_offsets.cameraPointer != 0 && g_offsets.viewProj != 0,

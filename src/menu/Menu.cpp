@@ -31,6 +31,7 @@ static bool s_offsetEditorLoaded = false;
 static std::vector<AutoDetect::PlayerCandidate> s_playerCandidates;
 static AutoDetect::VelocitySession s_velocitySession;
 static bool s_velocityAutoPrompted = false;
+static bool s_flyPositionPrompted = false;
 static uintptr_t s_selectedPlayer = 0;
 static Vec3 s_selectedPosition{};
 static bool s_filterByCoordinates = false;
@@ -63,6 +64,13 @@ namespace
         ImGui::TextColored(ok ? ImVec4(0.30f, 1.0f, 0.40f, 1.0f)
                               : ImVec4(1.0f, 0.40f, 0.35f, 1.0f),
                            "%s: %s", label, ok ? "OK" : "MISSING");
+    }
+
+    void OptionalRequirement(const char* label, bool ok)
+    {
+        ImGui::TextColored(ok ? ImVec4(0.30f, 1.0f, 0.40f, 1.0f)
+                              : ImVec4(0.58f, 0.58f, 0.62f, 1.0f),
+                           "%s: %s", label, ok ? "OK" : "OPTIONAL");
     }
 
     void ApplyEditorOffsets()
@@ -131,15 +139,12 @@ namespace
 
     void StartFlySetupIfNeeded(bool quiet = false)
     {
-        if (g_offsets.entityVelocity || s_velocitySession.active || s_velocityAutoPrompted)
-            return;
+        // Fly is position-only. It does not need EntityVelocity and does not use CanFly.
+        if (g_offsets.entityPosition || s_flyPositionPrompted) return;
 
         uintptr_t player = Bedrock::Player::Local().Address();
         if (!player) player = s_selectedPlayer;
 
-        // Do not run FindPlayerCandidates() here: it walks the whole game module and is too
-        // heavy for an automatic render-thread retry. The user can run it manually from the
-        // Offsets window if this pointer stays invalid.
         if (!player || !CanRead(reinterpret_cast<const void*>(player), sizeof(Vec3)))
         {
             Log("Fly setup skipped: LocalPlayer 0x%llX is not readable",
@@ -150,31 +155,28 @@ namespace
             return;
         }
 
-        // Velocity is the reliable fly mode. Use the player's auto-detected position only to
-        // exclude position vectors from the velocity candidate list.
-        Vec3 exclude = s_selectedPosition;
+        s_flyPositionPrompted = true;
         uint64_t positionOffset = 0;
-        if (AutoDetect::DetectEntityPositionFromPlayer(player, positionOffset))
+        bool detected = AutoDetect::DetectEntityPositionFromPlayer(player, positionOffset);
+        if (!detected)
         {
-            s_offsetEditor.entityPosition = positionOffset;
-            ApplyEditorOffsets();
-            Bedrock::ReadValue(player + positionOffset, exclude);
+            const Vec3 expected{ s_detectX, s_detectY, s_detectZ };
+            detected = AutoDetect::DetectEntityPosition(player, expected, positionOffset);
         }
 
-        // On a fresh launch the world/player may not be initialized yet. Do not consume the
-        // one-time prompt with an empty scan; a retry will run once the game is loaded.
-        if (AutoDetect::FindVelocityCandidates(player, exclude).empty())
+        if (!detected)
         {
-            Log("Fly setup delayed: no velocity candidates yet (player not ready)");
+            Log("Fly setup: EntityPosition not found; enable coordinates and use Detect position");
             if (!quiet)
-                NotifyColored(IM_COL32(255, 200, 110, 255), "Fly not ready yet - retrying");
+                NotifyColored(IM_COL32(255, 200, 110, 255),
+                              "Fly needs EntityPosition - enable coordinates and detect position");
             return;
         }
 
-        s_velocityAutoPrompted = true;
-        AutoDetect::StartVelocityScan(s_velocitySession, player, exclude);
-        NotifyColored(IM_COL32(255, 200, 110, 255),
-                      "Fly needs velocity - release then hold Space");
+        s_offsetEditor.entityPosition = positionOffset;
+        ApplyEditorOffsets();
+        s_setupStatus = "Fly ready (position mode). Hold Space to climb, Ctrl to descend.";
+        NotifyColored(IM_COL32(110, 255, 140, 255), "Fly ready (position mode)");
     }
 
     struct HudLine
@@ -554,9 +556,9 @@ namespace
                 ImGui::Columns(2, "##MoveRequirements", false);
                 Requirement("LocalPlayer", g_offsets.localPlayerPointer != 0);
                 ImGui::NextColumn();
-                Requirement("Velocity offset", g_offsets.entityVelocity != 0);
+                OptionalRequirement("Velocity (speed only)", g_offsets.entityVelocity != 0);
                 ImGui::NextColumn();
-                Requirement("Position (fly fallback)", g_offsets.entityPosition != 0);
+                Requirement("Position (fly)", g_offsets.entityPosition != 0);
                 ImGui::NextColumn();
                 Requirement("OnGround (no fall)", g_offsets.entityOnGround != 0);
                 ImGui::NextColumn();
@@ -568,7 +570,7 @@ namespace
                 ImGui::Columns(1);
 
                 ImGui::Separator();
-                ImGui::Checkbox("Fly (hold jump)", &s.fly);
+                ImGui::Checkbox("Fly (Space up / Ctrl down)", &s.fly);
                 if (s.fly) StartFlySetupIfNeeded();
                 ImGui::Columns(2, "##MoveOptions", false);
                 ImGui::SliderFloat("Fly speed", &s.flySpeed, -1.0f, 2.0f, "%.2f");
@@ -580,12 +582,12 @@ namespace
                 ImGui::Checkbox("No fall damage", &s.noFallDamage);
                 ImGui::Columns(1);
 
-                const bool flyReady = g_offsets.localPlayerPointer &&
-                                      (g_offsets.entityVelocity || g_offsets.entityPosition);
+                const bool flyReady = g_offsets.localPlayerPointer && g_offsets.entityPosition;
                 const bool speedReady = g_offsets.localPlayerPointer && g_offsets.entityVelocity;
                 if (s.fly && !flyReady)
                     ImGui::TextColored(ImVec4(1.0f, 0.40f, 0.35f, 1.0f),
-                        "Fly inactive: needs LocalPlayer + Velocity, or LocalPlayer + Position.");
+                        "Fly inactive: needs LocalPlayer + EntityPosition. "
+                        "Velocity is no longer used for Fly.");
                 if (s.speedMultiplier != 1.0f && !speedReady)
                     ImGui::TextColored(ImVec4(1.0f, 0.40f, 0.35f, 1.0f),
                         "Speed multiplier needs LocalPlayer + EntityVelocity.");
@@ -762,10 +764,11 @@ namespace
                         }
                         ApplyEditorOffsets();
 
-                        if (s_offsetEditor.entityVelocity)
+                        if (s_offsetEditor.entityPosition)
                         {
+                            s_flyPositionPrompted = false;
                             s_setupStatus = espOk
-                                ? "Done: fly + ESP offsets applied."
+                                ? "Done: fly (position mode) + ESP offsets applied."
                                 : "Done: fly ready. ESP incomplete (see F9).";
                             NotifyColored(espOk ? IM_COL32(110, 255, 140, 255)
                                                 : IM_COL32(255, 190, 100, 255),
@@ -774,16 +777,10 @@ namespace
                         }
                         else
                         {
-                            // Velocity is the reliable fly mode. Position stays as a fallback
-                            // only if the velocity scan ultimately fails.
-                            s_velocityAutoPrompted = true;
-                            AutoDetect::StartVelocityScan(s_velocitySession,
-                                                          candidate.player,
-                                                          candidate.position);
+                            s_setupStatus = "LocalPlayer applied, but EntityPosition was not "
+                                            "found. Enable coordinates and detect position.";
                             NotifyColored(IM_COL32(255, 200, 110, 255),
-                                          "Release then hold Space to detect velocity");
-                            s_setupStatus = "LocalPlayer applied. Release then hold Space "
-                                            "to finish fly detection.";
+                                          "Fly needs EntityPosition - enable coordinates");
                         }
                     }
                 }
@@ -830,7 +827,7 @@ namespace
                                     sizeof(velocityPlayer));
                 }
 
-                if (ImGui::Button("Detect position (fallback)") && velocityPlayer)
+                if (ImGui::Button("Detect position (Fly)") && velocityPlayer)
                 {
                     uint64_t positionOffset = 0;
                     if (AutoDetect::DetectEntityPositionFromPlayer(velocityPlayer,
@@ -838,8 +835,8 @@ namespace
                     {
                         s_offsetEditor.entityPosition = positionOffset;
                         ApplyEditorOffsets();
-                        NotifyColored(IM_COL32(255, 200, 110, 255),
-                                      "Position fallback set - velocity still preferred");
+                        NotifyColored(IM_COL32(110, 255, 140, 255),
+                                      "Fly position offset set");
                     }
                     else
                     {
@@ -865,7 +862,7 @@ namespace
                     }
                 }
                 ImGui::SameLine();
-                ImGui::TextDisabled("Velocity is preferred; position is only a fallback");
+                ImGui::TextDisabled("Fly uses position only; velocity is speed-only");
                 ImGui::Text("Velocity scan player: %s",
                             velocityPlayer ? "selected" : "none");
                 ImGui::Text("Status: %s", AutoDetect::VelocityScanStatus(s_velocitySession));
@@ -1033,7 +1030,10 @@ void Menu::PollHotkeys()
         if (settings.fly)
             StartFlySetupIfNeeded();
         else
-            s_velocityAutoPrompted = false; // allow a fresh scan next time
+        {
+            s_flyPositionPrompted = false;  // allow a fresh position detect next time
+            s_velocityAutoPrompted = false;
+        }
         Config::Save();
     }
     f1Held = f1Down;
@@ -1104,16 +1104,15 @@ void Menu::Draw()
             s_offsetEditor.entityVelocity = detectedVelocity;
             s_velocityAutoPrompted = false;
             ApplyEditorOffsets();
-            s_setupStatus = "Fly ready (velocity mode). Hold Space to rise.";
-            NotifyColored(IM_COL32(110, 255, 140, 255), "Fly ready (velocity mode)");
+            s_setupStatus = "Velocity offset detected (speed multiplier only).";
+            NotifyColored(IM_COL32(110, 255, 140, 255), "Velocity offset detected");
         }
     }
 
     // Retry quietly until the player/ world is ready. A fresh launch can otherwise produce an
     // empty 0-candidate scan and waste the one-time Space prompt.
     static ULONGLONG lastFlySetupRetry = 0;
-    if (Config::g_settings.fly && !g_offsets.entityVelocity &&
-        !s_velocitySession.active && !s_velocityAutoPrompted)
+    if (Config::g_settings.fly && !g_offsets.entityPosition && !s_flyPositionPrompted)
     {
         const ULONGLONG now = GetTickCount64();
         if (!lastFlySetupRetry || now - lastFlySetupRetry >= 2000)
@@ -1126,6 +1125,7 @@ void Menu::Draw()
     static bool lastFlyState = false;
     if (lastFlyState && !Config::g_settings.fly)
     {
+        s_flyPositionPrompted = false;
         s_velocityAutoPrompted = false;
         AutoDetect::CancelVelocityScan(s_velocitySession);
     }
