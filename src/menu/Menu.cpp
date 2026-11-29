@@ -901,7 +901,10 @@ namespace
                     AutoDetect::CancelVelocityScan(s_velocitySession);
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel move"))
+                {
                     AutoDetect::CancelPositionScan(s_positionSession);
+                    s_flyPositionPrompted = false;
+                }
 
                 ImGui::Separator();
                 ImGui::Button("Detect all ESP offsets");
