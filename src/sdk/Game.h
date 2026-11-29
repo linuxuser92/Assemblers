@@ -1,15 +1,12 @@
 #pragma once
 #include "Offsets.h"
+#include "Types.h"
 
 #include <string>
 #include <vector>
 
-struct Vec3
-{
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
+// Existing code keeps using the short name; the implementation is the SDK wrapper type.
+using Vec3 = Bedrock::Vec3;
 
 struct EntityInfo
 {
@@ -43,7 +40,6 @@ public:
 
 private:
     bool ReadEntity(uintptr_t address, EntityInfo& out, Vec3 origin) const;
-    bool ReadMatrix(DirectX::XMMATRIX& out) const;
 
     float m_viewportX = 1920.0f;
     float m_viewportY = 1080.0f;

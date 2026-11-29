@@ -32,14 +32,22 @@ bool Bedrock::Level::EntityBounds(uintptr_t& begin, uintptr_t& end) const
 std::vector<uintptr_t> Bedrock::Level::Entities(size_t maxEntities) const
 {
     std::vector<uintptr_t> result;
+    if (!m_address || !g_offsets.levelEntityList) return result;
+
+    const uintptr_t listAddress = m_address + g_offsets.levelEntityList;
     uintptr_t begin = 0;
     uintptr_t end = 0;
-    if (!EntityBounds(begin, end)) return result;
+    if (!ReadValue(listAddress, begin) ||
+        !CanRead(reinterpret_cast<const void*>(begin), sizeof(uintptr_t)))
+        return result;
+    ReadValue(listAddress + sizeof(uintptr_t), end);
 
     const size_t stride = g_offsets.entityListStride > 0
                               ? static_cast<size_t>(g_offsets.entityListStride)
                               : sizeof(uintptr_t);
-    size_t count = static_cast<size_t>(end - begin) / stride;
+    size_t count = maxEntities;
+    if (end > begin && (end - begin) < 0x100000)
+        count = static_cast<size_t>(end - begin) / stride;
     if (count > maxEntities) count = maxEntities;
 
     result.reserve(count);

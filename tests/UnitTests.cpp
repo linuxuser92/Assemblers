@@ -1,6 +1,8 @@
 #include "common.h"
+#include "sdk/Types.h"
 #include "utils/Memory.h"
 
+#include <cmath>
 #include <cstring>
 #include <iostream>
 
@@ -45,6 +47,17 @@ int main()
     Check(disasmTarget == found + 7 + 0x10, "Capstone resolves RIP-relative target");
     Check(ParseInt("0x1234") == 0x1234, "hex parsing");
     Check(ParseInt("42") == 42, "decimal parsing");
+
+    const Bedrock::Vec3 vector{ 3.0f, 4.0f, 0.0f };
+    Check(std::fabs(vector.Length() - 5.0f) < 0.0001f, "SDK Vec3 length");
+    Check(std::fabs(vector.DistanceTo({}) - 5.0f) < 0.0001f, "SDK Vec3 distance");
+    const Bedrock::Vec3 normalized = vector.Normalized();
+    Check(std::fabs(normalized.x - 0.6f) < 0.0001f &&
+          std::fabs(normalized.y - 0.8f) < 0.0001f, "SDK Vec3 normalize");
+
+    const Bedrock::AABB box{ { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f } };
+    Check(box.Contains({ 0.5f, 0.5f, 0.5f }), "SDK AABB contains point");
+    Check(!box.Contains({ 2.0f, 0.5f, 0.5f }), "SDK AABB rejects outside point");
     Check(CanRead(code, sizeof(code)), "CanRead on own memory");
     Check(!CanRead(reinterpret_cast<const void*>(0x1000), 4), "CanRead rejects invalid address");
 

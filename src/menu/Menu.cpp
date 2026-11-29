@@ -6,6 +6,8 @@
 #include "GameHook.h"
 #include "AutoDetect.h"
 #include "sdk/Offsets.h"
+#include "sdk/Player.h"
+#include "sdk/Types.h"
 
 #include <imgui_internal.h>
 
@@ -132,15 +134,7 @@ namespace
         if (g_offsets.entityVelocity || s_velocitySession.active || s_velocityAutoPrompted)
             return;
 
-        uintptr_t player = 0;
-        if (g_offsets.localPlayerPointer &&
-            CanRead(reinterpret_cast<const void*>(g_offsets.localPlayerPointer),
-                    sizeof(uintptr_t)))
-        {
-            std::memcpy(&player,
-                        reinterpret_cast<const void*>(g_offsets.localPlayerPointer),
-                        sizeof(player));
-        }
+        uintptr_t player = Bedrock::Player::Local().Address();
         if (!player) player = s_selectedPlayer;
 
         // Do not run FindPlayerCandidates() here: it walks the whole game module and is too
@@ -164,9 +158,7 @@ namespace
         {
             s_offsetEditor.entityPosition = positionOffset;
             ApplyEditorOffsets();
-            if (CanRead(reinterpret_cast<const void*>(player + positionOffset), sizeof(Vec3)))
-                std::memcpy(&exclude, reinterpret_cast<const void*>(player + positionOffset),
-                            sizeof(Vec3));
+            Bedrock::ReadValue(player + positionOffset, exclude);
         }
 
         // On a fresh launch the world/player may not be initialized yet. Do not consume the

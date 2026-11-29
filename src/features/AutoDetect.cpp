@@ -1,4 +1,5 @@
 #include "AutoDetect.h"
+#include "sdk/Types.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,20 +10,10 @@
 
 namespace
 {
-    bool ReadVec3(uintptr_t address, Vec3& out)
-    {
-        if (!CanRead(reinterpret_cast<const void*>(address), sizeof(Vec3))) return false;
-        std::memcpy(&out, reinterpret_cast<const void*>(address), sizeof(Vec3));
-        return true;
-    }
-
-    template <typename T>
-    bool ReadValue(uintptr_t address, T& out)
-    {
-        if (!CanRead(reinterpret_cast<const void*>(address), sizeof(T))) return false;
-        std::memcpy(&out, reinterpret_cast<const void*>(address), sizeof(T));
-        return true;
-    }
+    // Vec3 and all safe reads are provided by the SDK wrapper (sdk/Types.h).
+    using Bedrock::ReadValue;
+    using ReadVec3Fn = bool (*)(uintptr_t, Vec3&);
+    constexpr ReadVec3Fn ReadVec3 = Bedrock::ReadValue<Vec3>;
 
     bool Finite(float value)
     {

@@ -315,7 +315,7 @@ src/common.*              logging, module paths, shared includes
 src/config/Config.*       INI-backed settings
 src/utils/Memory.*        libhat SIMD pattern scanning, Capstone disassembly, RIP-relative resolution
 src/sdk/Offsets.*         version-specific addresses/offsets (INI)
-src/sdk/Game.*            entity list, camera, world-to-screen projection
+src/sdk/Game.*            facade over the SDK wrappers: entity list, camera, projection
 src/sdk/Types.*           Bedrock value types and safe memory reads
 src/sdk/Actor.*           read-only Actor wrapper
 src/sdk/Player.*          LocalPlayer wrapper

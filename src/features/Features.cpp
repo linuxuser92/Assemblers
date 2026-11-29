@@ -2,6 +2,10 @@
 #include "common.h"
 #include "Config.h"
 #include "Game.h"
+#include "sdk/Actor.h"
+#include "sdk/Level.h"
+#include "sdk/Player.h"
+#include "sdk/Types.h"
 
 #include <cmath>
 #include <cstring>
@@ -10,13 +14,8 @@ namespace
 {
     bool CanWrite(uintptr_t address, size_t size);
 
-    template <typename T>
-    bool ReadValue(uintptr_t address, T& out)
-    {
-        if (!CanRead(reinterpret_cast<const void*>(address), sizeof(T))) return false;
-        std::memcpy(&out, reinterpret_cast<const void*>(address), sizeof(T));
-        return true;
-    }
+    // Safe reads now come from the SDK wrapper instead of being duplicated here.
+    using Bedrock::ReadValue;
 
     template <typename T>
     bool WriteValue(uintptr_t address, const T& value)
@@ -50,16 +49,16 @@ void Features::ApplyTick()
     const auto& s = Config::g_settings;
     if (!s.fly && s.speedMultiplier == 1.0f && !s.noFallDamage) return;
 
-    const uintptr_t player = g_game.LocalPlayer();
-    if (!player) return;
+    const Bedrock::Player player = Bedrock::Player::Local();
+    const uintptr_t address = player.Address();
+    if (!address) return;
 
     const bool jumpHeld = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
 
     if ((s.fly || s.speedMultiplier != 1.0f) && g_offsets.entityVelocity)
     {
         Vec3 velocity{};
-        const uintptr_t address = player + g_offsets.entityVelocity;
-        if (ReadValue(address, velocity))
+        if (player.Velocity(velocity))
         {
             // UI says "hold jump": only override vertical velocity while Space is down.
             // Use the magnitude so a negative configured speed still climbs.
@@ -67,13 +66,13 @@ void Features::ApplyTick()
             velocity.x *= s.speedMultiplier;
             velocity.z *= s.speedMultiplier;
             if (std::isfinite(velocity.x) && std::isfinite(velocity.y) && std::isfinite(velocity.z))
-                WriteValue(address, velocity);
+                WriteValue(address + g_offsets.entityVelocity, velocity);
         }
     }
     if (s.noFallDamage && g_offsets.entityOnGround)
     {
         const bool grounded = true;
-        WriteValue(player + g_offsets.entityOnGround, grounded);
+        WriteValue(address + g_offsets.entityOnGround, grounded);
     }
 }
 
@@ -90,16 +89,16 @@ void Features::ApplyTickPost()
         return;
     }
 
-    const uintptr_t player = g_game.LocalPlayer();
-    if (!player) return;
+    const Bedrock::Player player = Bedrock::Player::Local();
+    const uintptr_t address = player.Address();
+    if (!address) return;
 
     Vec3 position{};
-    const uintptr_t address = player + g_offsets.entityPosition;
-    if (!ReadValue(address, position) || !std::isfinite(position.y)) return;
+    if (!player.Position(position) || !std::isfinite(position.y)) return;
 
     const ULONGLONG now = GetTickCount64();
     float delta = 0.0f;
-    if (s_positionFlyActive && s_positionFlyPlayer == player && s_positionFlyLast)
+    if (s_positionFlyActive && s_positionFlyPlayer == address && s_positionFlyLast)
     {
         delta = static_cast<float>(now - s_positionFlyLast) / 1000.0f;
         if (delta > 0.1f) delta = 0.1f; // clamp after a stall / tab switch
@@ -121,7 +120,7 @@ void Features::ApplyTickPost()
     if (std::isfinite(position.y)) WriteValue(address, position);
 
     s_positionFlyActive = true;
-    s_positionFlyPlayer = player;
+    s_positionFlyPlayer = address;
     s_positionFlyLast = now;
 }
 
@@ -135,11 +134,11 @@ void Features::ApplyWorld()
         WriteValue(g_offsets.gammaAddress, value);
     }
 
-    const uintptr_t level = g_game.Level();
-    if (level && g_offsets.levelTime && s.setTime)
+    const Bedrock::Level level = Bedrock::Level::Current();
+    if (level.Address() && g_offsets.levelTime && s.setTime)
     {
         const float value = s.timeOfDay;
-        WriteValue(level + g_offsets.levelTime, value);
+        WriteValue(level.Address() + g_offsets.levelTime, value);
     }
 }
 
