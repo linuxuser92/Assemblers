@@ -258,6 +258,10 @@ void AutoDetect::StartVelocityScan(VelocitySession& session, uintptr_t player,
     session.before.reserve(session.candidates.size());
     for (const auto& candidate : session.candidates)
         session.before.push_back(candidate.value);
+    session.sampleStart = 0;
+    session.bestOffset = 0;
+    session.bestScore = 0.0;
+    session.rejectedSamples = 0;
 
     Log("AutoDetect: velocity scan started (%zu candidates); release then hold Space",
         session.candidates.size());
@@ -273,20 +277,27 @@ bool AutoDetect::UpdateVelocityScan(VelocitySession& session, bool jumpHeld, uin
         return false;
     }
 
-    if (!jumpHeld) return false;
+    if (session.stage == 1)
+    {
+        if (!jumpHeld) return false;
+        session.stage = 2;
+        session.sampleStart = GetTickCount64();
+        session.bestOffset = 0;
+        session.bestScore = 0.0;
+        session.rejectedSamples = 0;
+    }
 
-    double bestScore = 0.0;
-    uint64_t bestOffset = 0;
+    // Sample every frame while Space is held. The old one-frame check often ran before
+    // physics had updated velocity, so it failed even when the user jumped correctly.
+    constexpr ULONGLONG kSampleWindowMs = 750;
     size_t rejected = 0;
-    std::vector<std::pair<double, uint64_t>> scores;
 
     for (size_t i = 0; i < session.candidates.size(); ++i)
     {
         Vec3 after{};
         if (!ReadVec3(session.player + session.candidates[i].offset, after)) continue;
 
-        // The old code accepted any value here, so a garbage float after the jump produced an
-        // impossible score (e.g. 6e16) and set EntityVelocity to an unrelated field.
+        // Reject garbage floats: a bogus value used to produce impossible scores.
         if (!PlausibleVelocity(after)) { ++rejected; continue; }
 
         const Vec3& before = session.before[i];
@@ -303,54 +314,56 @@ bool AutoDetect::UpdateVelocityScan(VelocitySession& session, bool jumpHeld, uin
 
         // A jump changes vertical velocity first and most, so weight Y heavily.
         const double score = std::fabs(dy) * 10.0 + std::fabs(dx) + std::fabs(dz);
-        scores.emplace_back(score, session.candidates[i].offset);
-        if (score > bestScore)
+        if (score > session.bestScore)
         {
-            bestScore = score;
-            bestOffset = session.candidates[i].offset;
+            session.bestScore = score;
+            session.bestOffset = session.candidates[i].offset;
         }
     }
 
-    if (rejected)
-        Log("AutoDetect: rejected %zu impossible velocity candidates", rejected);
+    session.rejectedSamples += rejected;
+
+    const ULONGLONG elapsed = GetTickCount64() - session.sampleStart;
+    if (jumpHeld && elapsed < kSampleWindowMs) return false; // keep sampling
 
     session.active = false;
-    if (bestScore > 0.01 && bestScore < 500.0 && bestOffset != 0)
+    if (session.rejectedSamples)
+        Log("AutoDetect: rejected %zu impossible velocity samples", session.rejectedSamples);
+
+    if (session.bestScore > 0.01 && session.bestScore < 500.0 && session.bestOffset != 0)
     {
-        offset = bestOffset;
-        Log("AutoDetect: velocity offset 0x%llX (score %.3f)",
-            static_cast<unsigned long long>(bestOffset), bestScore);
+        offset = session.bestOffset;
+        Log("AutoDetect: velocity offset 0x%llX (score %.3f over %llu ms)",
+            static_cast<unsigned long long>(session.bestOffset), session.bestScore,
+            static_cast<unsigned long long>(elapsed));
         return true;
     }
 
-    std::sort(scores.begin(), scores.end(), [](const auto& a, const auto& b) {
-        return a.first > b.first;
-    });
-    char detail[192] = {};
-    std::snprintf(detail, sizeof(detail), "top: 0x%llX=%.3f 0x%llX=%.3f 0x%llX=%.3f",
-                  static_cast<unsigned long long>(scores.size() > 0 ? scores[0].second : 0),
-                  scores.size() > 0 ? scores[0].first : 0.0,
-                  static_cast<unsigned long long>(scores.size() > 1 ? scores[1].second : 0),
-                  scores.size() > 1 ? scores[1].first : 0.0,
-                  static_cast<unsigned long long>(scores.size() > 2 ? scores[2].second : 0),
-                  scores.size() > 2 ? scores[2].first : 0.0);
-    Log("AutoDetect: no velocity value changed (%zu candidates); %s; try moving/jumping",
-        session.candidates.size(), detail);
+    Log("AutoDetect: no velocity value changed over %llu ms (%zu candidates); best 0x%llX=%.3f; "
+        "stand on the ground and jump again",
+        static_cast<unsigned long long>(elapsed), session.candidates.size(),
+        static_cast<unsigned long long>(session.bestOffset), session.bestScore);
     return false;
 }
 
 void AutoDetect::CancelVelocityScan(VelocitySession& session)
 {
     session.active = false;
+    session.stage = 0;
     session.candidates.clear();
     session.before.clear();
+    session.sampleStart = 0;
+    session.bestOffset = 0;
+    session.bestScore = 0.0;
+    session.rejectedSamples = 0;
 }
 
 const char* AutoDetect::VelocityScanStatus(const VelocitySession& session)
 {
     if (!session.active) return "idle";
     if (session.stage == 0) return "Release Space...";
-    return "Hold Space now...";
+    if (session.stage == 1) return "Hold Space now...";
+    return "Sampling jump...";
 }
 
 std::vector<AutoDetect::GlobalPointer> AutoDetect::FindGlobalPointers(size_t limit)

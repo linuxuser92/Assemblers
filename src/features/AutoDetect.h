@@ -24,10 +24,14 @@ namespace AutoDetect
     struct VelocitySession
     {
         bool active = false;
-        int stage = 0;          // 0 = wait for Space release, 1 = wait for Space press
+        int stage = 0;          // 0 = wait for release, 1 = wait for press, 2 = sampling
         uintptr_t player = 0;
         std::vector<VelocityCandidate> candidates;
         std::vector<Vec3> before;
+        ULONGLONG sampleStart = 0;
+        uint64_t bestOffset = 0;
+        double bestScore = 0.0;
+        size_t rejectedSamples = 0;
     };
 
     // Read-only scans. Safe to call from the render thread on a button click.
