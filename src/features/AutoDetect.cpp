@@ -357,6 +357,143 @@ const char* AutoDetect::VelocityScanStatus(const VelocitySession& session)
     return "Sampling jump...";
 }
 
+std::vector<AutoDetect::VelocityCandidate> AutoDetect::FindPositionCandidates(
+    uintptr_t player, uint64_t excludeVelocityOffset)
+{
+    std::vector<VelocityCandidate> results;
+    if (!player) return results;
+
+    // A position vector must be plausible and stable while standing still. Velocity is excluded
+    // using the offset the user already detected, so walking cannot select it instead.
+    for (uint64_t offset = 0; offset <= 0x800; offset += 4)
+    {
+        if (offset == excludeVelocityOffset) continue;
+
+        Vec3 first{};
+        if (!ReadVec3(player + offset, first)) continue;
+        if (!PlausiblePlayerPosition(first)) continue;
+
+        Vec3 second{};
+        if (!ReadVec3(player + offset, second) || !SameVec3(first, second)) continue;
+
+        results.push_back({ offset, first });
+        if (results.size() >= 128) break;
+    }
+
+    Log("AutoDetect: %zu movement-position candidates (velocity 0x%llX excluded)",
+        results.size(), static_cast<unsigned long long>(excludeVelocityOffset));
+    return results;
+}
+
+void AutoDetect::StartPositionScan(PositionSession& session, uintptr_t player,
+                                   uint64_t excludeVelocityOffset)
+{
+    session.active = true;
+    session.stage = 0;
+    session.player = player;
+    session.excludeOffset = excludeVelocityOffset;
+    session.candidates = FindPositionCandidates(player, excludeVelocityOffset);
+    session.sampleStart = 0;
+    session.bestOffset = 0;
+    session.bestScore = 0.0;
+    session.rejectedSamples = 0;
+
+    Log("AutoDetect: position movement scan started (%zu candidates); walk with W/A/S/D",
+        session.candidates.size());
+}
+
+bool AutoDetect::UpdatePositionScan(PositionSession& session, bool moveHeld, uint64_t& offset)
+{
+    if (!session.active) return false;
+
+    if (session.stage == 0)
+    {
+        if (!moveHeld) session.stage = 1;
+        return false;
+    }
+
+    if (session.stage == 1)
+    {
+        if (!moveHeld) return false;
+        session.stage = 2;
+        session.sampleStart = GetTickCount64();
+        session.bestOffset = 0;
+        session.bestScore = 0.0;
+        session.rejectedSamples = 0;
+    }
+
+    // Sample while the user walks. Position changes smoothly; velocity was excluded above.
+    constexpr ULONGLONG kSampleWindowMs = 900;
+    size_t rejected = 0;
+
+    for (const auto& candidate : session.candidates)
+    {
+        Vec3 current{};
+        if (!ReadVec3(session.player + candidate.offset, current)) continue;
+        if (!PlausiblePlayerPosition(current)) continue;
+
+        const Vec3 delta{ current.x - candidate.value.x,
+                          current.y - candidate.value.y,
+                          current.z - candidate.value.z };
+        const float magnitude = MaxAbs(delta);
+        if (!Finite(magnitude) || magnitude < 0.005f) continue;
+        if (magnitude > 10.0f)
+        {
+            ++rejected;
+            continue;
+        }
+
+        if (magnitude > session.bestScore)
+        {
+            session.bestScore = magnitude;
+            session.bestOffset = candidate.offset;
+        }
+    }
+
+    session.rejectedSamples += rejected;
+    const ULONGLONG elapsed = GetTickCount64() - session.sampleStart;
+    if (moveHeld && elapsed < kSampleWindowMs) return false;
+
+    session.active = false;
+    if (session.rejectedSamples)
+        Log("AutoDetect: rejected %zu impossible position samples", session.rejectedSamples);
+
+    if (session.bestScore > 0.01 && session.bestScore < 10.0 && session.bestOffset != 0)
+    {
+        offset = session.bestOffset;
+        Log("AutoDetect: position offset 0x%llX (movement score %.3f over %llu ms)",
+            static_cast<unsigned long long>(session.bestOffset), session.bestScore,
+            static_cast<unsigned long long>(elapsed));
+        return true;
+    }
+
+    Log("AutoDetect: no position vector moved over %llu ms (%zu candidates); best 0x%llX=%.3f",
+        static_cast<unsigned long long>(elapsed), session.candidates.size(),
+        static_cast<unsigned long long>(session.bestOffset), session.bestScore);
+    return false;
+}
+
+void AutoDetect::CancelPositionScan(PositionSession& session)
+{
+    session.active = false;
+    session.stage = 0;
+    session.player = 0;
+    session.candidates.clear();
+    session.excludeOffset = 0;
+    session.sampleStart = 0;
+    session.bestOffset = 0;
+    session.bestScore = 0.0;
+    session.rejectedSamples = 0;
+}
+
+const char* AutoDetect::PositionScanStatus(const PositionSession& session)
+{
+    if (!session.active) return "idle";
+    if (session.stage == 0) return "Release movement keys...";
+    if (session.stage == 1) return "Walk with W/A/S/D...";
+    return "Sampling movement...";
+}
+
 std::vector<AutoDetect::GlobalPointer> AutoDetect::FindGlobalPointers(size_t limit)
 {
     std::vector<GlobalPointer> results;

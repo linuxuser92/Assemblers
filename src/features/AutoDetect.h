@@ -34,6 +34,19 @@ namespace AutoDetect
         size_t rejectedSamples = 0;
     };
 
+    struct PositionSession
+    {
+        bool active = false;
+        int stage = 0;          // 0 = wait for release, 1 = wait for movement, 2 = sampling
+        uintptr_t player = 0;
+        std::vector<VelocityCandidate> candidates;
+        uint64_t excludeOffset = 0;
+        ULONGLONG sampleStart = 0;
+        uint64_t bestOffset = 0;
+        double bestScore = 0.0;
+        size_t rejectedSamples = 0;
+    };
+
     // Read-only scans. Safe to call from the render thread on a button click.
     std::vector<PlayerCandidate> FindPlayerCandidates();
     std::vector<VelocityCandidate> FindVelocityCandidates(uintptr_t player,
@@ -58,6 +71,16 @@ namespace AutoDetect
 
     void CancelVelocityScan(VelocitySession& session);
     const char* VelocityScanStatus(const VelocitySession& session);
+
+    // Movement-based position detection. The user walks with W/A/S/D so the scan can pick
+    // the Vec3 that changes smoothly, without needing typed coordinates.
+    std::vector<VelocityCandidate> FindPositionCandidates(uintptr_t player,
+                                                          uint64_t excludeVelocityOffset);
+    void StartPositionScan(PositionSession& session, uintptr_t player,
+                           uint64_t excludeVelocityOffset);
+    bool UpdatePositionScan(PositionSession& session, bool moveHeld, uint64_t& offset);
+    void CancelPositionScan(PositionSession& session);
+    const char* PositionScanStatus(const PositionSession& session);
 
     struct GlobalPointer
     {

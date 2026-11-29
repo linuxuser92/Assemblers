@@ -28,8 +28,10 @@ This is experimental software. Read this before reporting an issue:
   magnitude is used, so a negative value still moves in the expected direction.
   `EntityVelocity` is now only used by the separate **Speed multiplier** feature. Position
   detection no longer guesses by vector size — it must match a real player candidate or your
-  entered coordinates, avoiding bogus offsets such as `0x1A0` with `Y=0`. Check the `F9` log for
-  `AutoDetect:` lines if detection fails.
+  entered coordinates, avoiding bogus offsets such as `0x1A0` with `Y=0`. If coordinates do not
+  match, use **Detect position (move)** in the Offsets window: release `W/A/S/D`, then walk; the
+  scan picks the Vec3 that changes smoothly and excludes the known velocity offset. Check the
+  `F9` log for `AutoDetect:` lines if detection fails.
 - **ESP requires several values:** `LocalPlayer`, `Level` (or `Patterns.Level`),
   `LevelEntityList`, `EntityPosition`, `Camera` (or `Patterns.Camera`), and `ViewProj`. Missing ones
   are marked `MISSING` in the ESP tab, and the HUD shows `unavailable` for coordinates/speed.

@@ -30,6 +30,7 @@ static bool s_offsetEditorLoaded = false;
 
 static std::vector<AutoDetect::PlayerCandidate> s_playerCandidates;
 static AutoDetect::VelocitySession s_velocitySession;
+static AutoDetect::PositionSession s_positionSession;
 static bool s_velocityAutoPrompted = false;
 static bool s_flyPositionPrompted = false;
 static uintptr_t s_selectedPlayer = 0;
@@ -71,6 +72,12 @@ namespace
         ImGui::TextColored(ok ? ImVec4(0.30f, 1.0f, 0.40f, 1.0f)
                               : ImVec4(0.58f, 0.58f, 0.62f, 1.0f),
                            "%s: %s", label, ok ? "OK" : "OPTIONAL");
+    }
+
+    bool MovementKeysHeld()
+    {
+        const auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        return down('W') || down('A') || down('S') || down('D');
     }
 
     void ApplyEditorOffsets()
@@ -140,7 +147,7 @@ namespace
     void StartFlySetupIfNeeded(bool quiet = false)
     {
         // Fly is position-only. It does not need EntityVelocity and does not use CanFly.
-        if (g_offsets.entityPosition || s_flyPositionPrompted) return;
+        if (g_offsets.entityPosition || s_flyPositionPrompted || s_positionSession.active) return;
 
         uintptr_t player = Bedrock::Player::Local().Address();
         if (!player) player = s_selectedPlayer;
@@ -166,10 +173,18 @@ namespace
 
         if (!detected)
         {
-            Log("Fly setup: EntityPosition not found; enable coordinates and use Detect position");
-            if (!quiet)
-                NotifyColored(IM_COL32(255, 200, 110, 255),
-                              "Fly needs EntityPosition - enable coordinates and detect position");
+            // Coordinates did not match, so fall back to movement-based detection. The user
+            // only needs to walk; velocity is excluded using the existing offset.
+            if (!s_positionSession.active)
+            {
+                s_flyPositionPrompted = false;
+                AutoDetect::StartPositionScan(s_positionSession, player,
+                                              g_offsets.entityVelocity);
+                s_setupStatus = "Release movement keys, then walk with W/A/S/D.";
+                if (!quiet)
+                    NotifyColored(IM_COL32(255, 200, 110, 255),
+                                  "Release movement keys, then walk to detect position");
+            }
             return;
         }
 
@@ -845,6 +860,13 @@ namespace
                     }
                 }
                 ImGui::SameLine();
+                if (ImGui::Button("Detect position (move)") && velocityPlayer)
+                {
+                    s_flyPositionPrompted = false;
+                    AutoDetect::StartPositionScan(s_positionSession, velocityPlayer,
+                                                  g_offsets.entityVelocity);
+                }
+                ImGui::SameLine();
                 if (ImGui::Button("Detect health") && velocityPlayer)
                 {
                     uint64_t healthOffset = 0;
@@ -863,9 +885,11 @@ namespace
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("Fly uses position only; velocity is speed-only");
-                ImGui::Text("Velocity scan player: %s",
-                            velocityPlayer ? "selected" : "none");
-                ImGui::Text("Status: %s", AutoDetect::VelocityScanStatus(s_velocitySession));
+                ImGui::Text("Scan player: %s", velocityPlayer ? "selected" : "none");
+                ImGui::Text("Velocity status: %s",
+                            AutoDetect::VelocityScanStatus(s_velocitySession));
+                ImGui::Text("Position status: %s",
+                            AutoDetect::PositionScanStatus(s_positionSession));
                 if (ImGui::Button("Detect velocity (hold Space)") && velocityPlayer)
                 {
                     s_velocityAutoPrompted = false;
@@ -873,8 +897,11 @@ namespace
                                                   s_selectedPosition);
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Cancel"))
+                if (ImGui::Button("Cancel velocity"))
                     AutoDetect::CancelVelocityScan(s_velocitySession);
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel move"))
+                    AutoDetect::CancelPositionScan(s_positionSession);
 
                 ImGui::Separator();
                 ImGui::Button("Detect all ESP offsets");
@@ -1033,6 +1060,7 @@ void Menu::PollHotkeys()
         {
             s_flyPositionPrompted = false;  // allow a fresh position detect next time
             s_velocityAutoPrompted = false;
+            AutoDetect::CancelPositionScan(s_positionSession);
         }
         Config::Save();
     }
@@ -1109,10 +1137,26 @@ void Menu::Draw()
         }
     }
 
-    // Retry quietly until the player/ world is ready. A fresh launch can otherwise produce an
-    // empty 0-candidate scan and waste the one-time Space prompt.
+    // Movement-based position detection must run every frame even when Offsets is closed.
+    if (s_positionSession.active)
+    {
+        uint64_t detectedPosition = 0;
+        if (AutoDetect::UpdatePositionScan(s_positionSession, MovementKeysHeld(),
+                                           detectedPosition))
+        {
+            s_offsetEditor.entityPosition = detectedPosition;
+            s_flyPositionPrompted = false;
+            ApplyEditorOffsets();
+            s_setupStatus = "Fly ready (position mode). Hold Space to climb, Ctrl to descend.";
+            NotifyColored(IM_COL32(110, 255, 140, 255), "Fly ready (position mode)");
+        }
+    }
+
+    // Retry quietly until the player/world is ready. A fresh launch can otherwise produce an
+    // empty scan and waste the one-time prompt.
     static ULONGLONG lastFlySetupRetry = 0;
-    if (Config::g_settings.fly && !g_offsets.entityPosition && !s_flyPositionPrompted)
+    if (Config::g_settings.fly && !g_offsets.entityPosition && !s_flyPositionPrompted &&
+        !s_positionSession.active)
     {
         const ULONGLONG now = GetTickCount64();
         if (!lastFlySetupRetry || now - lastFlySetupRetry >= 2000)
@@ -1128,6 +1172,7 @@ void Menu::Draw()
         s_flyPositionPrompted = false;
         s_velocityAutoPrompted = false;
         AutoDetect::CancelVelocityScan(s_velocitySession);
+        AutoDetect::CancelPositionScan(s_positionSession);
     }
     lastFlyState = Config::g_settings.fly;
 
