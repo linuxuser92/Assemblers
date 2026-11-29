@@ -50,6 +50,11 @@ set(SOURCES
     src/utils/Memory.cpp
     src/sdk/Offsets.cpp
     src/sdk/Game.cpp
+    src/sdk/Types.cpp
+    src/sdk/Actor.cpp
+    src/sdk/Player.cpp
+    src/sdk/Level.cpp
+    src/sdk/Camera.cpp
     src/render/Renderer.cpp
     src/render/D3D12Hook.cpp
     src/features/Features.cpp

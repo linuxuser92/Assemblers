@@ -316,6 +316,11 @@ src/config/Config.*       INI-backed settings
 src/utils/Memory.*        libhat SIMD pattern scanning, Capstone disassembly, RIP-relative resolution
 src/sdk/Offsets.*         version-specific addresses/offsets (INI)
 src/sdk/Game.*            entity list, camera, world-to-screen projection
+src/sdk/Types.*           Bedrock value types and safe memory reads
+src/sdk/Actor.*           read-only Actor wrapper
+src/sdk/Player.*          LocalPlayer wrapper
+src/sdk/Level.*           Level pointer, entity bounds, time wrapper
+src/sdk/Camera.*          camera matrix and projection wrapper
 src/render/Renderer.*     ImGui + D3D12 device/RTV/SRV, command list
 src/render/D3D12Hook.*    MinHook vtable hooks: SwapChain::Present,
                           CommandQueue::ExecuteCommandLists
