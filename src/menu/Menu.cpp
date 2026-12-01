@@ -22,6 +22,7 @@ static bool s_debugConsoleOpen = false;
 static ImVec2 s_consolePos(200.0f, 160.0f);
 static bool s_espWindowOpen = true;
 static bool s_movementWindowOpen = true;
+static bool s_combatWindowOpen = true;
 static bool s_worldWindowOpen = true;
 static bool s_offsetsWindowOpen = false;
 static bool s_settingsWindowOpen = false;
@@ -60,18 +61,127 @@ namespace
         if (down(VK_DOWN)) target->y += step;
     }
 
-    void Requirement(const char* label, bool ok)
+    ImVec4 AccentColor()
     {
-        ImGui::TextColored(ok ? ImVec4(0.30f, 1.0f, 0.40f, 1.0f)
-                              : ImVec4(1.0f, 0.40f, 0.35f, 1.0f),
-                           "%s: %s", label, ok ? "OK" : "MISSING");
+        return ImVec4(0.32f, 0.79f, 1.0f, 1.0f);
     }
 
-    void OptionalRequirement(const char* label, bool ok)
+    void SectionHeader(const char* label)
     {
-        ImGui::TextColored(ok ? ImVec4(0.30f, 1.0f, 0.40f, 1.0f)
-                              : ImVec4(0.58f, 0.58f, 0.62f, 1.0f),
-                           "%s: %s", label, ok ? "OK" : "OPTIONAL");
+        ImGui::Spacing();
+        ImFont* header = UiHeaderFont();
+        if (header) ImGui::PushFont(header);
+
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const float height = ImGui::GetFontSize();
+        ImGui::GetWindowDrawList()->AddRectFilled(
+            pos, ImVec2(pos.x + 3.0f * UiScale(), pos.y + height),
+            IM_COL32(82, 201, 255, 235), 1.5f * UiScale());
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 10.0f * UiScale());
+        ImGui::TextColored(AccentColor(), "%s", label);
+
+        if (header) ImGui::PopFont();
+        ImGui::Spacing();
+    }
+
+    struct RequirementRow
+    {
+        const char* label;
+        bool ok;
+        bool optional;
+    };
+
+    void DrawRequirementTable(const char* id, const RequirementRow* rows, int count)
+    {
+        const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchProp |
+                                      ImGuiTableFlags_NoSavedSettings;
+        if (!ImGui::BeginTable(id, 2, flags)) return;
+
+        ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthStretch, 0.72f);
+        ImGui::TableSetupColumn("##state", ImGuiTableColumnFlags_WidthStretch, 0.28f);
+
+        const float scale = UiScale();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& row = rows[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+
+            const ImVec2 start = ImGui::GetCursorScreenPos();
+            const float lineH = ImGui::GetTextLineHeight();
+            const float radius = 3.0f * scale;
+            const ImU32 dot = row.ok ? IM_COL32(84, 232, 140, 255)
+                                     : (row.optional ? IM_COL32(126, 132, 148, 255)
+                                                     : IM_COL32(250, 104, 94, 255));
+            draw->AddCircleFilled(ImVec2(start.x + radius, start.y + lineH * 0.5f),
+                                  radius, dot);
+
+            ImGui::Dummy(ImVec2(radius * 2.0f + 6.0f * scale, lineH));
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::TextUnformatted(row.label);
+
+            ImGui::TableNextColumn();
+            if (row.ok)
+                ImGui::TextColored(ImVec4(0.38f, 0.92f, 0.60f, 1.0f), "OK");
+            else if (row.optional)
+                ImGui::TextDisabled("OPTIONAL");
+            else
+                ImGui::TextColored(ImVec4(1.0f, 0.46f, 0.42f, 1.0f), "MISSING");
+        }
+
+        ImGui::EndTable();
+    }
+
+    struct CheckboxRow
+    {
+        const char* label;
+        bool* value;
+    };
+
+    void DrawCheckboxGrid(const char* id, const CheckboxRow* rows, int count, int columns = 2)
+    {
+        const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchSame |
+                                      ImGuiTableFlags_NoSavedSettings;
+        if (!ImGui::BeginTable(id, columns, flags)) return;
+        for (int i = 0; i < count; ++i)
+        {
+            if (i % columns == 0) ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Checkbox(rows[i].label, rows[i].value);
+        }
+        ImGui::EndTable();
+    }
+
+    void Hint(const char* text)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.56f, 0.62f, 0.72f, 1.0f));
+        ImGui::TextWrapped("%s", text);
+        ImGui::PopStyleColor();
+    }
+
+    void WarningText(const char* text)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.46f, 0.42f, 1.0f), "%s", text);
+    }
+
+    void NoticeText(const char* text)
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.74f, 0.34f, 1.0f), "%s", text);
+    }
+
+    template <typename T, size_t N>
+    constexpr int Count(const T (&)[N])
+    {
+        return static_cast<int>(N);
+    }
+
+    // Window positions/sizes are authored at 96 DPI; scale them with the same factor
+    // applied to the ImGui style so the first-use layout stays proportional.
+    ImVec2 UiSize(float width, float height)
+    {
+        return ImVec2(width * UiScale(), height * UiScale());
     }
 
     bool MovementKeysHeld()
@@ -80,12 +190,22 @@ namespace
         return down('W') || down('A') || down('S') || down('D');
     }
 
+    void ReloadEditorOffsets()
+    {
+        // A saved profile for this game build wins; the generic INI is the fallback for
+        // manual edits before the first successful detection/save.
+        if (!OffsetProfiles::LoadForCurrentModule(s_offsetEditor))
+            s_offsetEditor.LoadFromIni();
+    }
+
     void ApplyEditorOffsets()
     {
         s_offsetEditor.SaveToIni();
+        if (s_offsetEditor.HasAnyOffset())
+            OffsetProfiles::SaveForCurrentModule(s_offsetEditor);
         g_offsets.Load();
         GameHook::Refresh();
-        Log("Offsets applied; tick hook refreshed");
+        Log("Offsets applied and saved to the current version profile; tick hook refreshed");
     }
 
     void FilterPlayerCandidates(std::vector<AutoDetect::PlayerCandidate>& candidates,
@@ -222,8 +342,8 @@ namespace
         std::vector<HudLine> lines;
 
         if (s.hudShowFps)
-            lines.push_back({ "FPS " + std::to_string(static_cast<int>(smoothedFps)),
-                              IM_COL32(210, 230, 255, 255) });
+            lines.push_back({ "FPS  " + std::to_string(static_cast<int>(smoothedFps)),
+                              IM_COL32(206, 228, 255, 255) });
 
         if (s.hudShowCoords)
         {
@@ -233,11 +353,11 @@ namespace
                 char text[96] = {};
                 std::snprintf(text, sizeof(text), "XYZ  %.1f / %.1f / %.1f",
                               p.x, p.y, p.z);
-                lines.push_back({ text, IM_COL32(180, 255, 210, 255) });
+                lines.push_back({ text, IM_COL32(168, 248, 208, 255) });
             }
             else
             {
-                lines.push_back({ "XYZ  unavailable", IM_COL32(150, 150, 160, 255) });
+                lines.push_back({ "XYZ  unavailable", IM_COL32(148, 152, 164, 255) });
             }
         }
 
@@ -249,57 +369,90 @@ namespace
                 const float speed = std::sqrt(v.x * v.x + v.z * v.z);
                 char text[64] = {};
                 std::snprintf(text, sizeof(text), "SPEED  %.1f b/s", speed);
-                lines.push_back({ text, IM_COL32(255, 210, 150, 255) });
+                lines.push_back({ text, IM_COL32(255, 208, 148, 255) });
             }
             else
             {
-                lines.push_back({ "SPEED  unavailable", IM_COL32(150, 150, 160, 255) });
+                lines.push_back({ "SPEED  unavailable", IM_COL32(148, 152, 164, 255) });
             }
         }
 
         if (s.hudShowStatus)
         {
             const auto statusColor = [](bool on) {
-                return on ? IM_COL32(110, 255, 140, 255) : IM_COL32(140, 140, 150, 255);
+                return on ? IM_COL32(104, 250, 168, 255) : IM_COL32(132, 138, 150, 255);
             };
-            char text[96] = {};
-            std::snprintf(text, sizeof(text), "FLY %s  ESP %s  FULLBRIGHT %s",
+            char text[128] = {};
+            std::snprintf(text, sizeof(text),
+                          "FLY %s   JESUS %s   KA %s   ESP %s   LIGHT %s",
                           s.fly ? "ON" : "OFF",
+                          s.jesus ? "ON" : "OFF",
+                          s.killAura ? "ON" : "OFF",
                           s.espEnabled ? "ON" : "OFF",
                           s.fullbright ? "ON" : "OFF");
-            lines.push_back({ text, statusColor(s.fly || s.espEnabled || s.fullbright) });
+            lines.push_back({ text, statusColor(s.fly || s.jesus || s.killAura ||
+                                                s.espEnabled || s.fullbright) });
 
             if (s.speedMultiplier > 1.01f)
             {
                 std::snprintf(text, sizeof(text), "SPEED MULTIPLIER  %.2fx",
                               s.speedMultiplier);
-                lines.push_back({ text, IM_COL32(255, 210, 150, 255) });
+                lines.push_back({ text, IM_COL32(255, 208, 148, 255) });
             }
         }
 
         if (lines.empty()) return;
 
-        float width = 0.0f;
-        float height = 0.0f;
+        const float scale = UiScale();
+        const float pad = 11.0f * scale;
+        const float lineGap = 3.0f * scale;
+
+        ImFont* header = UiHeaderFont();
+        if (header) ImGui::PushFont(header);
+        const ImVec2 titleSize = ImGui::CalcTextSize("ASSEMBLERS");
+        const float titleHeight = ImGui::GetFontSize();
+        if (header) ImGui::PopFont();
+
+        float width = titleSize.x;
+        float bodyHeight = 0.0f;
         for (const auto& line : lines)
         {
             const ImVec2 size = ImGui::CalcTextSize(line.text.c_str());
             width = (std::max)(width, size.x);
-            height += size.y + 2.0f;
+            bodyHeight += size.y + lineGap;
         }
 
-        const ImVec2 pos((std::max)(0.0f, (std::min)(s.hudX, viewport.x - width - 20.0f)),
-                         (std::max)(0.0f, (std::min)(s.hudY, viewport.y - height - 20.0f)));
-        const ImVec2 size(width + 18.0f, height + 12.0f);
+        const float separatorGap = 6.0f * scale;
+        const float height = titleHeight + separatorGap * 2.0f + bodyHeight;
+        const ImVec2 pos((std::max)(0.0f, (std::min)(s.hudX, viewport.x - width - pad * 2.0f - 20.0f)),
+                         (std::max)(0.0f, (std::min)(s.hudY, viewport.y - height - pad * 2.0f - 20.0f)));
+        const ImVec2 maxPos(pos.x + width + pad * 2.0f, pos.y + height + pad * 2.0f);
 
-        drawList->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), IM_COL32(10, 14, 22, 190), 4.0f);
-        drawList->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), IM_COL32(110, 170, 255, 110), 4.0f, 0, 1.0f);
+        // Soft drop shadow, card, accent rail and hairline border.
+        drawList->AddRectFilled({ pos.x + 2.0f * scale, pos.y + 4.0f * scale },
+                                { maxPos.x + 2.0f * scale, maxPos.y + 4.0f * scale },
+                                IM_COL32(0, 0, 0, 90), 7.0f * scale);
+        drawList->AddRectFilled(pos, maxPos, IM_COL32(9, 13, 21, 214), 7.0f * scale);
+        drawList->AddRectFilled(pos, { pos.x + 3.0f * scale, maxPos.y },
+                                IM_COL32(82, 201, 255, 235), 7.0f * scale);
+        drawList->AddRect(pos, maxPos, IM_COL32(92, 160, 220, 120), 7.0f * scale, 0, 1.0f);
 
-        float y = pos.y + 6.0f;
+        float y = pos.y + pad;
+        if (header) ImGui::PushFont(header);
+        drawList->AddText({ pos.x + pad + 4.0f * scale, y }, IM_COL32(120, 210, 255, 255),
+                          "ASSEMBLERS");
+        if (header) ImGui::PopFont();
+        y += titleHeight + separatorGap;
+
+        drawList->AddLine({ pos.x + pad + 4.0f * scale, y },
+                          { maxPos.x - pad, y }, IM_COL32(70, 110, 150, 140), 1.0f);
+        y += separatorGap;
+
         for (const auto& line : lines)
         {
-            drawList->AddText({ pos.x + 9.0f, y }, line.color, line.text.c_str());
-            y += ImGui::CalcTextSize(line.text.c_str()).y + 2.0f;
+            drawList->AddText({ pos.x + pad + 4.0f * scale, y }, line.color,
+                              line.text.c_str());
+            y += ImGui::CalcTextSize(line.text.c_str()).y + lineGap;
         }
     }
 
@@ -313,29 +466,45 @@ namespace
                 }),
             s_toasts.end());
 
-        float y = 12.0f;
+        const float scale = UiScale();
+        const float pad = 10.0f * scale;
+        float y = 12.0f * scale;
+
         for (const auto& toast : s_toasts)
         {
             const ImVec2 textSize = ImGui::CalcTextSize(toast.text.c_str());
-            const ImVec2 size(textSize.x + 18.0f, textSize.y + 12.0f);
-            const ImVec2 pos(viewport.x - size.x - 12.0f, y);
+            const ImVec2 size(textSize.x + pad * 2.0f, textSize.y + pad * 0.9f);
+            const ImVec2 pos(viewport.x - size.x - 14.0f * scale, y);
 
+            const ULONGLONG age = now - toast.created;
             const ULONGLONG remaining = toast.created + toast.duration - now;
-            const float alpha = remaining < 400 ? static_cast<float>(remaining) / 400.0f : 1.0f;
+            float alpha = 1.0f;
+            if (age < 180)
+                alpha = static_cast<float>(age) / 180.0f;
+            if (remaining < 400)
+                alpha = (std::min)(alpha, static_cast<float>(remaining) / 400.0f);
+            alpha = (std::max)(0.0f, (std::min)(1.0f, alpha));
 
-            drawList->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y),
-                                    WithAlpha(IM_COL32(12, 16, 24, 230), alpha), 4.0f);
-            drawList->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y),
-                              WithAlpha(toast.color, alpha), 4.0f, 0, 1.0f);
-            drawList->AddText({ pos.x + 9.0f, pos.y + 6.0f },
+            const ImVec2 maxPos(pos.x + size.x, pos.y + size.y);
+            drawList->AddRectFilled({ pos.x + 2.0f * scale, pos.y + 3.0f * scale },
+                                    { maxPos.x + 2.0f * scale, maxPos.y + 3.0f * scale },
+                                    WithAlpha(IM_COL32(0, 0, 0, 90), alpha), 6.0f * scale);
+            drawList->AddRectFilled(pos, maxPos,
+                                    WithAlpha(IM_COL32(13, 18, 28, 236), alpha), 6.0f * scale);
+            drawList->AddRectFilled(pos, { pos.x + 3.0f * scale, maxPos.y },
+                                    WithAlpha(toast.color, alpha), 6.0f * scale);
+            drawList->AddRect(pos, maxPos, WithAlpha(toast.color, alpha * 0.65f),
+                              6.0f * scale, 0, 1.0f);
+            drawList->AddText({ pos.x + pad, pos.y + pad * 0.45f },
                               WithAlpha(toast.color, alpha), toast.text.c_str());
-            y += size.y + 6.0f;
+
+            y += size.y + 7.0f * scale;
         }
     }
 
     void DrawDebugConsole(bool* open)
     {
-        ImGui::SetNextWindowSize({ 760.0f, 420.0f }, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(UiSize(760.0f, 420.0f), ImGuiCond_FirstUseEver);
         ImGui::SetWindowPos("Assemblers Debug Console", s_consolePos, ImGuiCond_Always);
         if (!ImGui::Begin("Assemblers Debug Console", open))
         {
@@ -366,15 +535,19 @@ namespace
     void DrawRadar(ImDrawList* drawList, const ImVec2& viewport)
     {
         const auto& s = Config::g_settings;
-        const float radius = 86.0f;
-        const ImVec2 center(viewport.x - radius - 18.0f, viewport.y - radius - 18.0f);
+        const float ui = UiScale();
+        const float radius = 86.0f * ui;
+        const ImVec2 center(viewport.x - radius - 18.0f * ui,
+                            viewport.y - radius - 18.0f * ui);
 
-        drawList->AddCircleFilled(center, radius, IM_COL32(8, 12, 20, 190), 48);
-        drawList->AddCircle(center, radius, IM_COL32(110, 170, 255, 150), 48, 1.0f);
+        drawList->AddCircleFilled(center, radius, IM_COL32(8, 12, 20, 200), 64);
+        drawList->AddCircle(center, radius, IM_COL32(110, 180, 245, 170), 64, 1.0f * ui);
+        drawList->AddCircle(center, radius * 0.5f, IM_COL32(110, 180, 245, 55), 64,
+                            1.0f * ui);
         drawList->AddLine({ center.x - radius, center.y }, { center.x + radius, center.y },
-                          IM_COL32(110, 170, 255, 60), 1.0f);
+                          IM_COL32(110, 180, 245, 60), 1.0f * ui);
         drawList->AddLine({ center.x, center.y - radius }, { center.x, center.y + radius },
-                          IM_COL32(110, 170, 255, 60), 1.0f);
+                          IM_COL32(110, 180, 245, 60), 1.0f * ui);
 
         const Vec3 origin = g_game.LocalPosition();
         const float range = (std::max)(1.0f, s.espRadarRange);
@@ -390,12 +563,12 @@ namespace
             const ImU32 color = ImGui::ColorConvertFloat4ToU32(
                 entity.isPlayer ? s.espColorPlayer : s.espColorOther);
             drawList->AddCircleFilled({ center.x + dx, center.y + dz },
-                                      entity.isPlayer ? 4.0f : 3.0f, color, 12);
+                                      (entity.isPlayer ? 4.0f : 3.0f) * ui, color, 12);
         }
 
-        drawList->AddCircleFilled(center, 3.0f, IM_COL32(255, 255, 255, 255), 12);
-        drawList->AddText({ center.x - 17.0f, center.y + radius + 4.0f },
-                          IM_COL32(200, 220, 255, 200), "RADAR");
+        drawList->AddCircleFilled(center, 3.0f * ui, IM_COL32(255, 255, 255, 255), 12);
+        drawList->AddText({ center.x - 18.0f * ui, center.y + radius + 4.0f * ui },
+                          IM_COL32(186, 212, 245, 210), "RADAR");
     }
 
     void DrawEsp(ImDrawList* drawList, const ImVec2& viewport)
@@ -492,185 +665,291 @@ namespace
         auto& s = Config::g_settings;
         if (!s.menuOpen) return;
 
-        // Each section is now an independent ImGui window. They can be dragged and resized
-        // separately; the small buttons at the top reopen a closed section.
+        // Each section is an independent ImGui window: draggable, resizable, and
+        // individually closable. Insert restores all of them after a title-bar X.
+        // The first-use layout is computed from the viewport so no window starts off-screen.
+        // The reset flag is consumed at the start of the following frame so every window
+        // can be repositioned with ImGuiCond_Always before it is cleared.
+        static bool s_resetLayout = false;
+        const bool applyResetLayout = s_resetLayout;
+        s_resetLayout = false;
+
+        const ImVec2 viewport = g_game.Viewport();
+        const float scale = UiScale();
+        const float gap = 14.0f * scale;
+        // Keep the hotkey marker and the top of the HUD clear on first use.
+        const float topOffset = 76.0f * scale;
+
+        const int columns = viewport.x >= 1180.0f * scale ? 3
+                          : (viewport.x >= 760.0f * scale ? 2 : 1);
+        const int rows = (6 + columns - 1) / columns;
+        const float cellW = (std::max)(280.0f * scale,
+                                       (viewport.x - gap * (columns + 1)) / columns);
+        const float cellH = (std::max)(190.0f * scale,
+                                       (viewport.y - topOffset - gap * (rows + 1)) / rows);
+
+        const ImGuiCond layoutCond = applyResetLayout ? ImGuiCond_Always
+                                                     : ImGuiCond_FirstUseEver;
+        const auto slot = [&](int index) {
+            const int col = index % columns;
+            const int row = index / columns;
+            return ImVec2(gap + col * (cellW + gap), topOffset + row * (cellH + gap));
+        };
+        const auto prepare = [&](int index, ImGuiWindowFlags flags) {
+            ImGui::SetNextWindowPos(slot(index), layoutCond);
+            ImGui::SetNextWindowSize(ImVec2(cellW, cellH), layoutCond);
+            ImGui::SetNextWindowSizeConstraints(UiSize(260.0f, 180.0f),
+                                                ImVec2(100000.0f, 100000.0f));
+            ImGui::SetNextWindowBgAlpha(0.97f);
+            return flags;
+        };
+
         if (s_espWindowOpen)
         {
-            ImGui::SetNextWindowPos({ 30.0f, 80.0f }, ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize({ 360.0f, 560.0f }, ImGuiCond_FirstUseEver);
-            if (!ImGui::Begin("ESP", &s_espWindowOpen, ImGuiWindowFlags_NoCollapse))
+            if (!ImGui::Begin("Assemblers - ESP", &s_espWindowOpen,
+                              prepare(0, ImGuiWindowFlags_NoCollapse)))
             {
                 ImGui::End();
             }
             else
             {
-
+                SectionHeader("ENTITY VISUALS");
                 ImGui::Checkbox("Enable ESP", &s.espEnabled);
 
-                ImGui::Columns(2, "##EspRequirements", false);
-                Requirement("LocalPlayer", g_offsets.localPlayerPointer != 0);
-                ImGui::NextColumn();
-                Requirement("Level", g_offsets.levelPointer != 0);
-                ImGui::NextColumn();
-                Requirement("LevelEntityList", g_offsets.levelEntityList != 0);
-                ImGui::NextColumn();
-                Requirement("EntityPosition", g_offsets.entityPosition != 0);
-                ImGui::NextColumn();
-                Requirement("Camera", g_offsets.cameraPointer != 0);
-                ImGui::NextColumn();
-                Requirement("ViewProj", g_offsets.viewProj != 0);
-                ImGui::NextColumn();
-                Requirement("Health (bars)", g_offsets.entityHealth != 0);
-                ImGui::Columns(1);
+                SectionHeader("REQUIREMENTS");
+                const RequirementRow requirements[] = {
+                    { "LocalPlayer", g_offsets.localPlayerPointer != 0, false },
+                    { "Level", g_offsets.levelPointer != 0, false },
+                    { "LevelEntityList", g_offsets.levelEntityList != 0, false },
+                    { "EntityPosition", g_offsets.entityPosition != 0, false },
+                    { "Camera", g_offsets.cameraPointer != 0, false },
+                    { "ViewProj", g_offsets.viewProj != 0, false },
+                    { "Health (bars)", g_offsets.entityHealth != 0, true },
+                };
+                DrawRequirementTable("##esp.requirements", requirements, Count(requirements));
 
-                ImGui::Separator();
-                ImGui::Columns(2, "##EspOptions", false);
-                ImGui::Checkbox("Boxes", &s.espBoxes);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Names", &s.espNames);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Distance", &s.espDistance);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Snaplines", &s.espSnaplines);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Health bars", &s.espHealth);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Show players", &s.espFilterPlayers);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Show entities", &s.espFilterMobs);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Sort by distance", &s.espSortByDistance);
-                ImGui::NextColumn();
-                ImGui::Checkbox("Radar", &s.espRadar);
-                ImGui::Columns(1);
+                SectionHeader("OVERLAY");
+                const CheckboxRow overlay[] = {
+                    { "Boxes", &s.espBoxes },
+                    { "Names", &s.espNames },
+                    { "Distance", &s.espDistance },
+                    { "Snaplines", &s.espSnaplines },
+                    { "Health bars", &s.espHealth },
+                    { "Show players", &s.espFilterPlayers },
+                    { "Show entities", &s.espFilterMobs },
+                    { "Sort by distance", &s.espSortByDistance },
+                    { "Radar", &s.espRadar },
+                };
+                DrawCheckboxGrid("##esp.overlay", overlay, Count(overlay));
 
                 ImGui::SliderFloat("Max distance", &s.espMaxDistance, 5.0f, 200.0f, "%.0f m");
                 if (s.espRadar)
                     ImGui::SliderFloat("Radar range", &s.espRadarRange, 10.0f, 160.0f, "%.0f m");
 
-                ImGui::Columns(2, "##EspColors", false);
-                ImGui::ColorEdit4("Player color", reinterpret_cast<float*>(&s.espColorPlayer));
-                ImGui::NextColumn();
-                ImGui::ColorEdit4("Entity color", reinterpret_cast<float*>(&s.espColorOther));
-                ImGui::Columns(1);
-            ImGui::End();
+                SectionHeader("COLORS");
+                ImGui::ColorEdit4("Players", reinterpret_cast<float*>(&s.espColorPlayer));
+                ImGui::ColorEdit4("Entities", reinterpret_cast<float*>(&s.espColorOther));
+
+                ImGui::End();
             }
         }
 
         if (s_movementWindowOpen)
         {
-            ImGui::SetNextWindowPos({ 410.0f, 80.0f }, ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize({ 360.0f, 560.0f }, ImGuiCond_FirstUseEver);
-            if (!ImGui::Begin("Movement", &s_movementWindowOpen, ImGuiWindowFlags_NoCollapse))
+            if (!ImGui::Begin("Assemblers - Movement", &s_movementWindowOpen,
+                              prepare(1, ImGuiWindowFlags_NoCollapse)))
             {
                 ImGui::End();
             }
             else
             {
+                SectionHeader("STATUS");
+                const RequirementRow requirements[] = {
+                    { "LocalPlayer", g_offsets.localPlayerPointer != 0, false },
+                    { "Position (fly)", g_offsets.entityPosition != 0, false },
+                    { "InWater (Jesus)", g_offsets.entityInWater != 0, false },
+                    { "Velocity (speed only)", g_offsets.entityVelocity != 0, true },
+                    { "OnGround (no fall)", g_offsets.entityOnGround != 0, true },
+                };
+                DrawRequirementTable("##movement.requirements", requirements,
+                                     Count(requirements));
 
-                ImGui::Columns(2, "##MoveRequirements", false);
-                Requirement("LocalPlayer", g_offsets.localPlayerPointer != 0);
-                ImGui::NextColumn();
-                OptionalRequirement("Velocity (speed only)", g_offsets.entityVelocity != 0);
-                ImGui::NextColumn();
-                Requirement("Position (fly)", g_offsets.entityPosition != 0);
-                ImGui::NextColumn();
-                Requirement("OnGround (no fall)", g_offsets.entityOnGround != 0);
-                ImGui::NextColumn();
                 if (GameHook::IsInstalled())
-                    ImGui::TextColored(ImVec4(0.30f, 1.0f, 0.40f, 1.0f), "Tick hook: active");
+                    ImGui::TextColored(ImVec4(0.38f, 0.92f, 0.60f, 1.0f),
+                                       "Tick hook: active");
                 else
-                    ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.30f, 1.0f),
-                                       "Tick hook: off (frame fallback)");
-                ImGui::Columns(1);
+                    NoticeText("Tick hook: off (frame fallback)");
 
-                ImGui::Separator();
-                ImGui::Checkbox("Fly (Space up / Ctrl down)", &s.fly);
+                SectionHeader("FLIGHT");
+                ImGui::Checkbox("Fly  (Space up / Ctrl down)", &s.fly);
                 if (s.fly) StartFlySetupIfNeeded();
-                ImGui::Columns(2, "##MoveOptions", false);
+                ImGui::Checkbox("Jesus (walk on water)", &s.jesus);
+
+                SectionHeader("TUNING");
                 ImGui::SliderFloat("Fly speed", &s.flySpeed, -1.0f, 2.0f, "%.2f");
-                ImGui::NextColumn();
+                ImGui::SliderFloat("Jesus height", &s.jesusHeight, 0.0f, 2.0f, "%.2f");
                 ImGui::SliderFloat("Speed multiplier", &s.speedMultiplier, 0.1f, 5.0f, "%.2fx");
-                ImGui::NextColumn();
                 ImGui::SliderFloat("Step height", &s.stepHeight, 0.0f, 2.0f, "%.2f");
-                ImGui::NextColumn();
-                ImGui::Checkbox("No fall damage", &s.noFallDamage);
-                ImGui::Columns(1);
+
+                const CheckboxRow toggles[] = {
+                    { "No fall damage", &s.noFallDamage },
+                };
+                DrawCheckboxGrid("##movement.toggles", toggles, Count(toggles));
 
                 const bool flyReady = g_offsets.localPlayerPointer && g_offsets.entityPosition;
                 const bool speedReady = g_offsets.localPlayerPointer && g_offsets.entityVelocity;
+                const bool jesusReady = g_offsets.localPlayerPointer &&
+                                        g_offsets.entityPosition && g_offsets.entityInWater;
+
                 if (s.fly && !flyReady)
-                    ImGui::TextColored(ImVec4(1.0f, 0.40f, 0.35f, 1.0f),
-                        "Fly inactive: needs LocalPlayer + EntityPosition. "
-                        "Velocity is no longer used for Fly.");
+                    WarningText("Fly inactive: needs LocalPlayer + EntityPosition.");
+                else if (s.fly)
+                    ImGui::TextColored(ImVec4(0.38f, 0.92f, 0.60f, 1.0f),
+                                       "Fly ready - position mode.");
                 if (s.speedMultiplier != 1.0f && !speedReady)
-                    ImGui::TextColored(ImVec4(1.0f, 0.40f, 0.35f, 1.0f),
-                        "Speed multiplier needs LocalPlayer + EntityVelocity.");
-            ImGui::End();
+                    WarningText("Speed multiplier needs LocalPlayer + EntityVelocity.");
+                if (s.jesus && !jesusReady)
+                    WarningText("Jesus inactive: needs LocalPlayer + EntityPosition + "
+                                "EntityInWater.");
+                if (s.jesus && s.fly)
+                    NoticeText("Fly takes priority over Jesus; turn Fly off to walk on water.");
+
+                ImGui::End();
+            }
+        }
+
+        if (s_combatWindowOpen)
+        {
+            if (!ImGui::Begin("Assemblers - Combat", &s_combatWindowOpen,
+                              prepare(2, ImGuiWindowFlags_NoCollapse)))
+            {
+                ImGui::End();
+            }
+            else
+            {
+                SectionHeader("KILL AURA");
+                Hint("Single-player only. Uses a health write, so no attack function RVA is "
+                     "needed and vanilla loot/death effects are not triggered.");
+                ImGui::Checkbox("Enable Kill Aura", &s.killAura);
+                ImGui::SliderFloat("Range", &s.killAuraRange, 1.0f, 12.0f, "%.1f m");
+                ImGui::SliderFloat("Rate", &s.killAuraCps, 1.0f, 20.0f, "%.0f/s");
+
+                const CheckboxRow targets[] = {
+                    { "Target mobs", &s.killAuraMobs },
+                    { "Target players", &s.killAuraPlayers },
+                };
+                DrawCheckboxGrid("##combat.targets", targets, Count(targets));
+
+                SectionHeader("REQUIREMENTS");
+                const RequirementRow requirements[] = {
+                    { "LocalPlayer", g_offsets.localPlayerPointer != 0, false },
+                    { "Level", g_offsets.levelPointer != 0, false },
+                    { "LevelEntityList", g_offsets.levelEntityList != 0, false },
+                    { "EntityPosition", g_offsets.entityPosition != 0, false },
+                    { "EntityHealth", g_offsets.entityHealth != 0, false },
+                    { "PlayerVTable (player filter)", g_offsets.playerVTable != 0, true },
+                    { "EntityName", g_offsets.entityName != 0, true },
+                };
+                DrawRequirementTable("##combat.requirements", requirements,
+                                     Count(requirements));
+
+                const bool killAuraReady = g_offsets.localPlayerPointer &&
+                                           g_offsets.levelPointer &&
+                                           g_offsets.levelEntityList &&
+                                           g_offsets.entityPosition && g_offsets.entityHealth;
+                if (s.killAura && !killAuraReady)
+                    WarningText("Kill Aura inactive: needs LocalPlayer + Level + "
+                                "LevelEntityList + EntityPosition + EntityHealth.");
+                if (s.killAura && s.killAuraPlayers && !g_offsets.playerVTable)
+                    NoticeText("Player targeting needs PlayerVTable to separate players "
+                               "from mobs.");
+                if (!s.killAuraMobs && !s.killAuraPlayers)
+                    NoticeText("Enable at least one target type.");
+
+                SectionHeader("PLANNED");
+                ImGui::TextDisabled("Auto Attack");
+                ImGui::SameLine();
+                ImGui::TextDisabled("|");
+                ImGui::SameLine();
+                ImGui::TextDisabled("Aimbot");
+                ImGui::SameLine();
+                ImGui::TextDisabled("|");
+                ImGui::SameLine();
+                ImGui::TextDisabled("Reach");
+
+                ImGui::End();
             }
         }
 
         if (s_worldWindowOpen)
         {
-            ImGui::SetNextWindowPos({ 790.0f, 80.0f }, ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize({ 360.0f, 560.0f }, ImGuiCond_FirstUseEver);
-            if (!ImGui::Begin("World", &s_worldWindowOpen, ImGuiWindowFlags_NoCollapse))
+            if (!ImGui::Begin("Assemblers - World", &s_worldWindowOpen,
+                              prepare(3, ImGuiWindowFlags_NoCollapse)))
             {
                 ImGui::End();
             }
             else
             {
-
-                ImGui::Columns(2, "##WorldRequirements", false);
-                Requirement("Gamma address", g_offsets.gammaAddress != 0);
-                ImGui::NextColumn();
-                Requirement("Level", g_offsets.levelPointer != 0);
-                ImGui::NextColumn();
-                Requirement("LevelTime", g_offsets.levelTime != 0);
-                ImGui::Columns(1);
-
-                ImGui::Separator();
-                ImGui::Columns(2, "##WorldOptions", false);
+                SectionHeader("LIGHTING");
                 ImGui::Checkbox("Fullbright", &s.fullbright);
-                ImGui::NextColumn();
                 ImGui::SliderFloat("Brightness", &s.brightness, 0.5f, 5.0f, "%.2f");
-                ImGui::NextColumn();
+
+                SectionHeader("TIME");
                 ImGui::Checkbox("Set time", &s.setTime);
-                ImGui::NextColumn();
                 ImGui::SliderFloat("Time of day", &s.timeOfDay, 0.0f, 1.0f, "%.2f");
-                ImGui::Columns(1);
+                ImGui::TextDisabled("0.0 sunrise  |  0.5 noon  |  1.0 sunset");
+
+                SectionHeader("INTERFACE");
                 ImGui::Checkbox("Show coordinates", &s.showCoords);
-            ImGui::End();
+
+                SectionHeader("REQUIREMENTS");
+                const RequirementRow requirements[] = {
+                    { "Gamma address", g_offsets.gammaAddress != 0, false },
+                    { "Level", g_offsets.levelPointer != 0, false },
+                    { "LevelTime", g_offsets.levelTime != 0, false },
+                };
+                DrawRequirementTable("##world.requirements", requirements,
+                                     Count(requirements));
+
+                ImGui::End();
             }
         }
 
         if (s_offsetsWindowOpen)
         {
-            ImGui::SetNextWindowPos({ 240.0f, 120.0f }, ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize({ 560.0f, 620.0f }, ImGuiCond_FirstUseEver);
-            ImGui::Begin("Offsets", &s_offsetsWindowOpen, ImGuiWindowFlags_NoCollapse);
+            if (!ImGui::Begin("Assemblers - Offsets", &s_offsetsWindowOpen,
+                              prepare(4, ImGuiWindowFlags_NoCollapse)))
+            {
+                ImGui::End();
+            }
+            else
+            {
                 if (!s_offsetEditorLoaded)
                 {
-                    s_offsetEditor.LoadFromIni();
+                    ReloadEditorOffsets();
                     s_offsetEditorLoaded = true;
                 }
 
-                ImGui::TextWrapped(
-                    "All addresses are RVAs relative to Minecraft.Windows.exe. "
-                    "Save & apply writes BedrockMenu.ini and reloads live.");
+                SectionHeader("PROFILE");
+                const std::string profileKey = OffsetProfiles::CurrentKey();
+                ImGui::Text("Game build: %s",
+                            profileKey.empty() ? "unavailable" : profileKey.c_str());
+                Hint("All addresses are RVAs relative to Minecraft.Windows.exe. Save & apply "
+                     "writes BedrockMenu.ini and the profile for this game build, then reloads "
+                     "live. The matching profile wins over the generic INI.");
 
-                if (ImGui::Button("Reload from INI")) s_offsetEditor.LoadFromIni();
+                if (ImGui::Button("Reload offsets")) ReloadEditorOffsets();
                 ImGui::SameLine();
                 if (ImGui::Button("Save & apply")) ApplyEditorOffsets();
-                ImGui::Separator();
 
+                SectionHeader("ADDRESSES");
                 const auto Hex = [](const char* label, uint64_t& value) {
                     ImGui::InputScalar(label, ImGuiDataType_U64, &value, nullptr, nullptr,
                                        "0x%llX", ImGuiInputTextFlags_CharsHexadecimal);
                 };
 
                 ImGui::Columns(2, "##OffsetFields", false);
-                ImGui::Text("Addresses");
+                ImGui::TextDisabled("Root RVAs");
                 Hex("Tick", s_offsetEditor.tick);
                 Hex("LocalPlayer", s_offsetEditor.localPlayer);
                 Hex("Gamma", s_offsetEditor.gamma);
@@ -678,12 +957,13 @@ namespace
                 Hex("Camera", s_offsetEditor.camera);
 
                 ImGui::NextColumn();
-                ImGui::Text("Level / Entity offsets");
+                ImGui::TextDisabled("Entity / level offsets");
                 Hex("LevelEntityList", s_offsetEditor.levelEntityList);
                 Hex("LevelTime", s_offsetEditor.levelTime);
                 Hex("EntityPosition", s_offsetEditor.entityPosition);
                 Hex("EntityVelocity", s_offsetEditor.entityVelocity);
                 Hex("EntityOnGround", s_offsetEditor.entityOnGround);
+                Hex("EntityInWater", s_offsetEditor.entityInWater);
                 Hex("EntityHealth", s_offsetEditor.entityHealth);
                 Hex("EntityName", s_offsetEditor.entityName);
                 Hex("PlayerVTable", s_offsetEditor.playerVTable);
@@ -692,19 +972,17 @@ namespace
                 ImGui::Checkbox("MatrixTransposed", &s_offsetEditor.matrixTransposed);
                 ImGui::Columns(1);
 
-                ImGui::Separator();
-                ImGui::Text("Patterns (alternative to Level/Camera RVAs)");
+                SectionHeader("PATTERNS");
+                Hint("Optional signatures used when the Level/Camera RVAs are unknown. "
+                     "Format: 48 8B 05 ?? ?? ?? ??");
                 ImGui::InputText("Level pattern", s_offsetEditor.levelPattern,
                                  static_cast<int>(sizeof(s_offsetEditor.levelPattern)));
                 ImGui::InputText("Camera pattern", s_offsetEditor.cameraPattern,
                                  static_cast<int>(sizeof(s_offsetEditor.cameraPattern)));
-                ImGui::TextWrapped("Format: 48 8B 05 ?? ?? ?? ??");
 
-                ImGui::Separator();
-                ImGui::Text("Auto-detect (read-only scan)");
-                ImGui::TextWrapped(
-                    "Scans game memory for a player-like position. Filter by your current "
-                    "in-game coordinates to avoid false positives, then pick the best match.");
+                SectionHeader("AUTO-DETECT");
+                Hint("Scans game memory for a player-like position. Filter by your current "
+                     "in-game coordinates to avoid false positives, then pick the best match.");
                 ImGui::Checkbox("Filter by coordinates", &s_filterByCoordinates);
                 ImGui::Columns(3, "##DetectCoords", false);
                 ImGui::InputFloat("Detect X", &s_detectX, 0.0f, 0.0f, "%.1f");
@@ -799,8 +1077,11 @@ namespace
                         }
                     }
                 }
-                ImGui::TextWrapped("Setup: %s", s_setupStatus.c_str());
+                ImGui::Spacing();
+                ImGui::TextColored(AccentColor(), "Setup status");
+                ImGui::TextWrapped("%s", s_setupStatus.c_str());
 
+                SectionHeader("PLAYER SCAN");
                 if (ImGui::Button("Scan for LocalPlayer"))
                 {
                     s_playerCandidates = AutoDetect::FindPlayerCandidates();
@@ -829,23 +1110,27 @@ namespace
                     ImGui::PopID();
                 }
                 if (s_playerCandidates.empty())
-                    ImGui::TextDisabled("No candidates yet. Enable coordinates in Minecraft and rescan.");
+                    ImGui::TextDisabled("No candidates yet. Enable coordinates in Minecraft "
+                                        "and rescan.");
 
-                ImGui::Separator();
-                uintptr_t velocityPlayer = s_selectedPlayer;
-                if (!velocityPlayer && s_offsetEditor.localPlayer && g_gameBase)
+                SectionHeader("DETECTION SESSIONS");
+                uintptr_t scanPlayer = s_selectedPlayer;
+                if (!scanPlayer && s_offsetEditor.localPlayer && g_gameBase)
                 {
                     const uintptr_t slot = g_gameBase + s_offsetEditor.localPlayer;
                     if (CanRead(reinterpret_cast<const void*>(slot), sizeof(uintptr_t)))
-                        std::memcpy(&velocityPlayer,
+                        std::memcpy(&scanPlayer,
                                     reinterpret_cast<const void*>(slot),
-                                    sizeof(velocityPlayer));
+                                    sizeof(scanPlayer));
                 }
 
-                if (ImGui::Button("Detect position (Fly)") && velocityPlayer)
+                ImGui::Text("Scan player: %s", scanPlayer ? "selected" : "none");
+                Hint("Fly uses position only. Velocity is used only by the speed multiplier.");
+
+                if (ImGui::Button("Detect position (Fly)") && scanPlayer)
                 {
                     uint64_t positionOffset = 0;
-                    if (AutoDetect::DetectEntityPositionFromPlayer(velocityPlayer,
+                    if (AutoDetect::DetectEntityPositionFromPlayer(scanPlayer,
                                                                   positionOffset))
                     {
                         s_offsetEditor.entityPosition = positionOffset;
@@ -860,17 +1145,17 @@ namespace
                     }
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Detect position (move)") && velocityPlayer)
+                if (ImGui::Button("Detect position (move)") && scanPlayer)
                 {
                     s_flyPositionPrompted = false;
-                    AutoDetect::StartPositionScan(s_positionSession, velocityPlayer,
+                    AutoDetect::StartPositionScan(s_positionSession, scanPlayer,
                                                   g_offsets.entityVelocity);
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Detect health") && velocityPlayer)
+                if (ImGui::Button("Detect health") && scanPlayer)
                 {
                     uint64_t healthOffset = 0;
-                    if (AutoDetect::DetectEntityHealth(velocityPlayer, healthOffset))
+                    if (AutoDetect::DetectEntityHealth(scanPlayer, healthOffset))
                     {
                         s_offsetEditor.entityHealth = healthOffset;
                         ApplyEditorOffsets();
@@ -883,17 +1168,17 @@ namespace
                                       "Health detect failed - see F9");
                     }
                 }
-                ImGui::SameLine();
-                ImGui::TextDisabled("Fly uses position only; velocity is speed-only");
-                ImGui::Text("Scan player: %s", velocityPlayer ? "selected" : "none");
-                ImGui::Text("Velocity status: %s",
-                            AutoDetect::VelocityScanStatus(s_velocitySession));
-                ImGui::Text("Position status: %s",
+
+                ImGui::Spacing();
+                ImGui::Text("Position scan: %s",
                             AutoDetect::PositionScanStatus(s_positionSession));
-                if (ImGui::Button("Detect velocity (hold Space)") && velocityPlayer)
+                ImGui::Text("Velocity scan: %s",
+                            AutoDetect::VelocityScanStatus(s_velocitySession));
+
+                if (ImGui::Button("Detect velocity (hold Space)") && scanPlayer)
                 {
                     s_velocityAutoPrompted = false;
-                    AutoDetect::StartVelocityScan(s_velocitySession, velocityPlayer,
+                    AutoDetect::StartVelocityScan(s_velocitySession, scanPlayer,
                                                   s_selectedPosition);
                 }
                 ImGui::SameLine();
@@ -906,7 +1191,7 @@ namespace
                     s_flyPositionPrompted = false;
                 }
 
-                ImGui::Separator();
+                SectionHeader("ESP SCAN");
                 ImGui::Button("Detect all ESP offsets");
                 if (ImGui::IsItemClicked() && s_selectedPlayer)
                 {
@@ -939,47 +1224,103 @@ namespace
                 if (!s_selectedPlayer)
                     ImGui::TextDisabled("Pick a LocalPlayer candidate first.");
 
-            ImGui::End();
+                ImGui::End();
+            }
         }
 
         if (s_settingsWindowOpen)
         {
-            ImGui::SetNextWindowPos({ 720.0f, 140.0f }, ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize({ 440.0f, 420.0f }, ImGuiCond_FirstUseEver);
-            ImGui::Begin("Settings", &s_settingsWindowOpen, ImGuiWindowFlags_NoCollapse);
-                ImGui::Columns(2, "##SettingsCols", false);
-                ImGui::Text("Insert: menu   F1-F5: toggles   F9: log   End: unload");
-                ImGui::Text("Drag a title bar to move a window");
-                ImGui::Text("Ctrl+Shift+Arrows: move log window");
-                ImGui::NextColumn();
-                ImGui::Text("HUD");
-                ImGui::Checkbox("Enable HUD", &s.hudEnabled);
-                ImGui::Checkbox("Show FPS", &s.hudShowFps);
-                ImGui::Checkbox("Show coordinates", &s.hudShowCoords);
-                ImGui::Checkbox("Show speed", &s.hudShowSpeed);
-                ImGui::Checkbox("Show status", &s.hudShowStatus);
+            if (!ImGui::Begin("Assemblers - Settings", &s_settingsWindowOpen,
+                              prepare(5, ImGuiWindowFlags_NoCollapse)))
+            {
+                ImGui::End();
+            }
+            else
+            {
+                SectionHeader("KEYBINDS");
+                struct Keybind { const char* key; const char* action; };
+                const Keybind binds[] = {
+                    { "Insert", "Open / restore all windows" },
+                    { "F1", "Fly" },
+                    { "F2", "Speed multiplier" },
+                    { "F3", "ESP" },
+                    { "F4", "Fullbright" },
+                    { "F5", "Coordinates" },
+                    { "F6", "Jesus" },
+                    { "F7", "Kill Aura" },
+                    { "F9", "Debug console" },
+                    { "End", "Unload" },
+                    { "Space / Ctrl", "Fly up / down" },
+                };
+                if (ImGui::BeginTable("##settings.binds", 2, ImGuiTableFlags_SizingStretchProp |
+                                                           ImGuiTableFlags_NoSavedSettings))
+                {
+                    ImGui::TableSetupColumn("##key", ImGuiTableColumnFlags_WidthStretch, 0.38f);
+                    ImGui::TableSetupColumn("##action", ImGuiTableColumnFlags_WidthStretch,
+                                            0.62f);
+                    for (const auto& bind : binds)
+                    {
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::TextColored(AccentColor(), "%s", bind.key);
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(bind.action);
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::TextDisabled("Drag a title bar to move a window; drag the corner to resize.");
+
+                SectionHeader("HUD");
+                const CheckboxRow hud[] = {
+                    { "Enable HUD", &s.hudEnabled },
+                    { "Show FPS", &s.hudShowFps },
+                    { "Show coordinates", &s.hudShowCoords },
+                    { "Show speed", &s.hudShowSpeed },
+                    { "Show status", &s.hudShowStatus },
+                    { "Notifications", &s.notificationsEnabled },
+                };
+                DrawCheckboxGrid("##settings.hud", hud, Count(hud));
                 ImGui::InputFloat("HUD X", &s.hudX, 1.0f, 10.0f, "%.0f");
                 ImGui::InputFloat("HUD Y", &s.hudY, 1.0f, 10.0f, "%.0f");
-                ImGui::Checkbox("Notifications", &s.notificationsEnabled);
-                ImGui::Columns(1);
-                ImGui::Separator();
+
+                SectionHeader("INTERFACE");
+                ImGui::SliderFloat("UI scale", &s.uiScale, 0.75f, 2.0f, "%.2fx");
+                ImGui::Checkbox("Scale with Windows DPI", &s.uiDpiScale);
+                ImGui::TextDisabled("Applies immediately. DPI is read from the game window.");
+                if (ImGui::Button("Reset window layout"))
+                {
+                    // Reopen every section so the grid applies to all six windows.
+                    s_espWindowOpen = true;
+                    s_movementWindowOpen = true;
+                    s_combatWindowOpen = true;
+                    s_worldWindowOpen = true;
+                    s_offsetsWindowOpen = true;
+                    s_settingsWindowOpen = true;
+                    s_resetLayout = true;
+                }
+
+                SectionHeader("CONFIGURATION");
                 if (ImGui::Button("Save config")) Config::Save();
                 ImGui::SameLine();
                 if (ImGui::Button("Load config")) Config::Load();
+                ImGui::SameLine();
                 if (ImGui::Button("Reload offsets"))
                 {
-                    s_offsetEditor.LoadFromIni();
+                    ReloadEditorOffsets();
                     g_offsets.Load();
                     GameHook::Refresh();
                 }
-                ImGui::Separator();
+
+                ImGui::Spacing();
                 if (ImGui::Button("Unload"))
                 {
                     Config::Save();
                     g_shouldUnload = true;
                 }
-                ImGui::TextWrapped("Single-player use only. Offsets are in BedrockMenu.ini.");
-            ImGui::End();
+                Hint("Single-player use only. All game addresses live in BedrockMenu.ini.");
+
+                ImGui::End();
+            }
         }
     }
 }
@@ -988,7 +1329,7 @@ bool Menu::AnyWindowOpen()
 {
     return s_debugConsoleOpen ||
            (Config::g_settings.menuOpen &&
-            (s_espWindowOpen || s_movementWindowOpen || s_worldWindowOpen ||
+            (s_espWindowOpen || s_movementWindowOpen || s_combatWindowOpen || s_worldWindowOpen ||
              s_offsetsWindowOpen || s_settingsWindowOpen));
 }
 
@@ -1003,6 +1344,8 @@ void Menu::PollHotkeys()
     static bool f3Held = false;
     static bool f4Held = false;
     static bool f5Held = false;
+    static bool f6Held = false;
+    static bool f7Held = false;
     static float savedSpeedMultiplier = 1.0f;
 
     const bool insertDown = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
@@ -1015,6 +1358,7 @@ void Menu::PollHotkeys()
             // restores every window after the user closes any of them with the title-bar X.
             s_espWindowOpen = true;
             s_movementWindowOpen = true;
+            s_combatWindowOpen = true;
             s_worldWindowOpen = true;
             s_offsetsWindowOpen = true;
             s_settingsWindowOpen = true;
@@ -1023,6 +1367,7 @@ void Menu::PollHotkeys()
         {
             s_espWindowOpen = false;
             s_movementWindowOpen = false;
+            s_combatWindowOpen = false;
             s_worldWindowOpen = false;
             s_offsetsWindowOpen = false;
             s_settingsWindowOpen = false;
@@ -1118,6 +1463,26 @@ void Menu::PollHotkeys()
         Config::Save();
     }
     f5Held = f5Down;
+
+    const bool f6Down = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
+    if (f6Down && !f6Held)
+    {
+        settings.jesus = !settings.jesus;
+        Log("Hotkey: F6 -> Jesus %s", settings.jesus ? "ON" : "OFF");
+        Notify("Jesus %s", settings.jesus ? "ON" : "OFF");
+        Config::Save();
+    }
+    f6Held = f6Down;
+
+    const bool f7Down = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
+    if (f7Down && !f7Held)
+    {
+        settings.killAura = !settings.killAura;
+        Log("Hotkey: F7 -> Kill Aura %s", settings.killAura ? "ON" : "OFF");
+        Notify("Kill Aura %s", settings.killAura ? "ON" : "OFF");
+        Config::Save();
+    }
+    f7Held = f7Down;
 }
 
 void Menu::Draw()
@@ -1222,11 +1587,30 @@ void Menu::Draw()
 
     if (Config::g_settings.menuOpen)
     {
-        // Small always-visible marker: proves ImGui rendering + hotkey state even if
-        // the main window is off-screen or hidden by the game.
-        drawList->AddRectFilled({ 12.0f, 30.0f }, { 250.0f, 52.0f }, IM_COL32(0, 0, 0, 180));
-        drawList->AddText({ 16.0f, 33.0f }, IM_COL32(0, 255, 170, 255),
-                          "Assemblers  [INSERT]  [F9 LOG]");
+        // Compact always-visible marker: confirms the overlay and hotkey state even when a
+        // window is closed or dragged off-screen.
+        const float scale = UiScale();
+        const char* brand = "ASSEMBLERS";
+        const char* hints = "   |   INSERT MENU   |   F9 LOG";
+        const ImVec2 brandSize = ImGui::CalcTextSize(brand);
+        const ImVec2 hintSize = ImGui::CalcTextSize(hints);
+        const float padX = 12.0f * scale;
+        const ImVec2 markerPos(12.0f * scale, 34.0f * scale);
+        const ImVec2 markerSize(brandSize.x + hintSize.x + padX * 2.0f,
+                                (std::max)(brandSize.y, hintSize.y) + 8.0f * scale);
+        const ImVec2 markerMax(markerPos.x + markerSize.x, markerPos.y + markerSize.y);
+
+        drawList->AddRectFilled(markerPos, markerMax, IM_COL32(8, 12, 20, 210), 6.0f * scale);
+        drawList->AddRectFilled(markerPos, { markerPos.x + 3.0f * scale, markerMax.y },
+                                IM_COL32(82, 201, 255, 235), 6.0f * scale);
+        drawList->AddRect(markerPos, markerMax, IM_COL32(92, 160, 220, 130),
+                          6.0f * scale, 0, 1.0f);
+        drawList->AddText({ markerPos.x + padX, markerPos.y + 4.0f * scale },
+                          IM_COL32(120, 210, 255, 255), brand);
+        drawList->AddText({ markerPos.x + padX + brandSize.x,
+                            markerPos.y + 4.0f * scale },
+                          IM_COL32(150, 162, 178, 255), hints);
+
         DrawMenuWindows();
     }
 }

@@ -2,6 +2,7 @@
 #include "common.h"
 
 #include <cstdint>
+#include <string>
 
 // All version-specific values. Addresses are converted to absolute pointers at load time;
 // offsets stay relative to their owning object.
@@ -23,6 +24,7 @@ struct Offsets
     uintptr_t entityPosition = 0; // Vec3 (3 x float)
     uintptr_t entityVelocity = 0; // Vec3 (3 x float)
     uintptr_t entityOnGround = 0; // bool
+    uintptr_t entityInWater = 0;  // bool (used by Jesus)
     uintptr_t entityHealth = 0;   // float (usually 20.0 when full)
     uintptr_t entityName = 0;     // char* or std::string (best effort)
     uintptr_t playerVTable = 0;   // RVA of the player vtable, used for filtering
@@ -55,6 +57,7 @@ struct OffsetEditor
     uint64_t entityPosition = 0;
     uint64_t entityVelocity = 0;
     uint64_t entityOnGround = 0;
+    uint64_t entityInWater = 0;
     uint64_t entityHealth = 0;
     uint64_t entityName = 0;
     uint64_t playerVTable = 0;
@@ -65,6 +68,21 @@ struct OffsetEditor
     char levelPattern[256] = {};
     char cameraPattern[256] = {};
 
+    void LoadFrom(const std::wstring& path);
+    void SaveTo(const std::wstring& path) const;
+    bool HasAnyOffset() const;
+
     void LoadFromIni();
     void SaveToIni() const;
 };
+
+// Version-specific offset profiles. The key is derived from the Minecraft PE image
+// (TimeDateStamp + SizeOfImage + CheckSum), so it survives ASLR and changes after a game
+// update. Profile values take precedence over the generic BedrockMenu.ini values at load.
+namespace OffsetProfiles
+{
+    std::string CurrentKey();
+
+    bool LoadForCurrentModule(OffsetEditor& editor);
+    void SaveForCurrentModule(const OffsetEditor& editor);
+}

@@ -52,8 +52,8 @@ namespace AutoDetect
     std::vector<VelocityCandidate> FindVelocityCandidates(uintptr_t player,
                                                           const Vec3& excludePosition);
 
-    // Finds the entity position offset inside the player object. `expected` may be all zero,
-    // in which case the scan falls back to scoring stable, plausible position vectors.
+    // Finds the entity position offset inside the player object. `expected` must be a
+    // plausible in-game position; movement-based detection is the fallback when it is unknown.
     bool DetectEntityPosition(uintptr_t player, const Vec3& expected, uint64_t& offset);
 
     // Matches the player position discovered by FindPlayerCandidates(), so the user does not

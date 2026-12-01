@@ -36,6 +36,13 @@ std::filesystem::path DataDir();
 
 std::string PathToString(const std::filesystem::path& path);
 
+// Total UI scale applied to the ImGui menu: Windows DPI factor * the user UI scale.
+// 1.0 at 96 DPI with the default UiScale. Use it to scale fixed window positions/sizes.
+float UiScale();
+
+// Optional semibold display font used for section headers. Null if unavailable.
+ImFont* UiHeaderFont();
+
 // Reads a hex or decimal integer from an INI value ("0xABC" or "2748").
 uintptr_t ParseInt(const std::string& value);
 

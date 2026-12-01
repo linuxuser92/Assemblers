@@ -25,10 +25,19 @@ namespace Config
 
         // Movement
         bool fly = false;
+        bool jesus = false;
+        float jesusHeight = 1.0f;
         float flySpeed = 0.6f;
         float speedMultiplier = 1.0f;
         float stepHeight = 0.6f;
         bool noFallDamage = false;
+
+        // Combat (single-player only). Health-based Kill Aura needs no attack function RVA.
+        bool killAura = false;
+        float killAuraRange = 4.0f;
+        float killAuraCps = 8.0f;
+        bool killAuraPlayers = false;
+        bool killAuraMobs = true;
 
         // World
         bool fullbright = false;
@@ -47,6 +56,8 @@ namespace Config
         float hudX = 12.0f;
         float hudY = 12.0f;
         bool notificationsEnabled = true;
+        float uiScale = 1.0f;      // user multiplier on top of the Windows DPI scale
+        bool uiDpiScale = true;    // follow the game window DPI automatically
 
         // Diagnostics / safe mode — all risky features are OFF by default.
         bool showConsole = false;
@@ -60,4 +71,5 @@ namespace Config
     void Load();
     void Save();
     std::wstring IniPath();
+    std::wstring ProfilesIniPath();
 }

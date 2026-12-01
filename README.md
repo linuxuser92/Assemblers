@@ -32,9 +32,16 @@ This is experimental software. Read this before reporting an issue:
   match, use **Detect position (move)** in the Offsets window: release `W/A/S/D`, then walk; the
   scan picks the Vec3 that changes smoothly and excludes the known velocity offset. Check the
   `F9` log for `AutoDetect:` lines if detection fails.
+- **Jesus needs `Offsets.EntityInWater`:** it holds the player at the water surface when the
+  in-water flag first turns on, and re-asserts `EntityOnGround` so physics does not sink the
+  player. It also needs `LocalPlayer` and `EntityPosition`; `Fly` takes priority if both are on.
+  The surface height is adjustable with `JesusHeight` (default `1.0`).
+- **Kill Aura is health-based:** it needs `LevelEntityList`, `EntityPosition`, and `EntityHealth`,
+  and writes `0` to the nearest valid target. No attack function RVA is required, but vanilla loot,
+  XP, and death effects are not triggered. Target mobs are enabled by default; players are off.
 - **ESP requires several values:** `LocalPlayer`, `Level` (or `Patterns.Level`),
   `LevelEntityList`, `EntityPosition`, `Camera` (or `Patterns.Camera`), and `ViewProj`. Missing ones
-  are marked `MISSING` in the ESP tab, and the HUD shows `unavailable` for coordinates/speed.
+  are marked `MISSING` in the ESP window, and the HUD shows `unavailable` for coordinates/speed.
 - **Auto-detect is a heuristic read-only scan.** False positives are possible; use **Filter by
   coordinates** with your real X/Y/Z when you can. In Bedrock, coordinates are at
   **Settings → World → Game → World options → Show coordinates** — not under Video.
@@ -55,12 +62,13 @@ This is experimental software. Read this before reporting an issue:
 
 ## Features
 
-| Tab | Feature | Notes |
+| Window | Feature | Notes |
 |-----|---------|-------|
 | ESP | Boxes, names, distance, snaplines, health bars, player/entity filters, distance sorting, radar | Reads entities from the level's entity list |
-| Movement | Fly, speed multiplier, step height, no fall damage | Applied in a hooked tick, or from the render loop when no Tick RVA is set |
+| Movement | Fly, Jesus, speed multiplier, step height, no fall damage | Applied in a hooked tick, or from the render loop when no Tick RVA is set |
+| Combat | Kill Aura; Aimbot / Reach planned | Health-based nearest-target Kill Aura with range, rate, and target filters |
 | World | Fullbright, set time, coordinates / HUD display | Fullbright patches a gamma float if an address is configured |
-| Settings | Config save/load, unload DLL, live log console | `Insert` menu, `F1`-`F5` toggles, `F9` log, `End` unload, `Ctrl+Arrows` move |
+| Settings | Config save/load, UI scale / DPI, unload DLL, live log console | `Insert` menu, `F1`-`F7` toggles, `F9` log, `End` unload, `Ctrl+Arrows` move |
 
 ---
 
@@ -149,23 +157,34 @@ crash, so do not change that behavior. If you ever need to disable the overlay t
 
 The in-game HUD shows FPS, local coordinates, movement speed, and feature status. Configure it in
 **Settings** (enable/disable each line and set `HUD X` / `HUD Y`), or in the `[HUD]` section of
-`BedrockMenu.ini`. Toast notifications appear briefly in the top-right when you use F1–F5 or run
+`BedrockMenu.ini`. Toast notifications appear briefly in the top-right when you use F1–F7 or run
 auto-setup. Both can be turned off independently.
 
 ### Menu layout
 
-The menu is split into three independent windows: **ESP**, **Movement**, and **World**. Each one
-can be dragged and resized separately and closed with its own title-bar **X**. **Offsets** and
+The menu is split into independent windows: **ESP**, **Movement**, **Combat**, and **World**. Each
+one can be dragged and resized separately and closed with its own title-bar **X**. **Offsets** and
 **Settings** are separate windows too. Press `Insert` to toggle the menu off and on again to
 restore any closed windows. Related controls are paired inside each window (for example requirement
-statuses and ESP toggles).
+statuses and ESP toggles). The **Combat** window hosts Kill Aura and shows the shared requirements
+for the planned Aimbot / Reach modules. On first launch the six windows are laid out automatically
+in a grid that fits the game viewport; drag them anywhere and use **Settings → Reset window layout**
+to return everything to that grid.
 
-The **ESP** column also has `Health bars`, `Show players`, `Show entities`, `Sort by distance`, and
+The **ESP** window also has `Health bars`, `Show players`, `Show entities`, `Sort by distance`, and
 `Radar` controls. The radar appears in the bottom-right corner and plots nearby entities around
 your position; `Radar range` sets how many blocks it covers. Health bars require `EntityHealth`,
 which can be detected with **Detect health** in the Offsets window or automatically during
 **One-click full setup**. Player/entity classification requires `PlayerVTable`; without it all
 entities are treated as generic entities.
+
+### Theme, font, and DPI scaling
+
+The overlay uses a custom dark theme with a cyan accent, Segoe UI at a 16 px base size, and scales
+both fonts and widget metrics with the game window's Windows DPI. Adjust the size in **Settings**
+with **UI scale** (0.75x–2.0x) and **Scale with Windows DPI**; changes apply immediately without
+restarting. The same values live in the `[UI]` section as `Scale` and `DpiScale`. If Segoe UI cannot
+be loaded, the menu falls back to ImGui's built-in vector font.
 
 ### Hotkeys / debug console
 
@@ -175,6 +194,8 @@ entities are treated as generic entities.
 - `F3` — toggle ESP
 - `F4` — toggle Fullbright
 - `F5` — toggle Coordinates
+- `F6` — toggle Jesus
+- `F7` — toggle Kill Aura
 - `F9` — toggle the in-game debug console (last 200 `Log()` lines, live, and closes it again)
 - `End` — unload the DLL
 - Drag a window title bar — move that individual window
@@ -215,8 +236,8 @@ a UWP process) is a separate problem that this DLL does not solve.
 ## Configuration: offsets & patterns
 
 Everything version-specific lives in `BedrockMenu.ini` (created next to the DLL on first run).
-You can also edit all values in the in-game **Offsets** tab: use **Save & apply** to write the INI
-and reload them live (the tick hook is refreshed automatically). The same tab has an **Auto-detect**
+You can also edit all values in the in-game **Offsets** window: use **Save & apply** to write the INI
+and reload them live (the tick hook is refreshed automatically). The same window has an **Auto-detect**
 section: enable Minecraft's coordinate display, enter your current X/Y/Z, then click **One-click
 full setup**. It finds `LocalPlayer`, auto-detects a matching `EntityPosition` independently of ESP
 success, applies every ESP offset it can (`Level`, `LevelEntityList`, `EntityListStride`, `Camera`,
@@ -231,9 +252,26 @@ All addresses are **RVAs relative to the Minecraft module base** — ASLR is han
 If a value is `0`, that feature is simply disabled. The menu now shows green `OK` / red `MISSING`
 statuses for each requirement, so you can see exactly what is holding a feature back.
 
+### Version profiles
+
+Successful detection or **Save & apply** also writes `BedrockMenu.profiles.ini` next to the DLL.
+Profiles are keyed by the Minecraft image's `TimeDateStamp`, `SizeOfImage`, and PE `CheckSum`,
+so a game update automatically starts with a fresh profile instead of stale offsets. At startup,
+and when you press **Reload offsets**, the matching profile takes precedence over the generic
+`BedrockMenu.ini`; the generic INI is only the fallback until a profile exists. The **Offsets**
+window shows the current profile key. Delete `BedrockMenu.profiles.ini` to force all offsets back
+to the generic INI.
+
+Auto-detection is conservative by design: position matches must be unambiguous, health floats
+must look like real health, jump/movement scans reject impossible per-frame deltas, ESP requires
+the local player inside the entity list, and camera matrices must actually project the player
+near the viewport centre. This trades a few manual retries for far fewer bad offsets being saved.
+
 | Feature | Required INI values |
 | --- | --- |
 | Fly | `Addresses.LocalPlayer`, `Offsets.EntityPosition` |
+| Jesus | `Addresses.LocalPlayer`, `Offsets.EntityPosition`, `Offsets.EntityInWater` (`Offsets.EntityOnGround` / `EntityVelocity` are used when present) |
+| Kill Aura | `Addresses.LocalPlayer`, `Addresses.Level`, `Offsets.LevelEntityList`, `Offsets.EntityPosition`, `Offsets.EntityHealth` |
 | Speed multiplier | `Addresses.LocalPlayer`, `Offsets.EntityVelocity` |
 | No fall damage | `Addresses.LocalPlayer`, `Offsets.EntityOnGround` |
 | ESP | `Addresses.LocalPlayer`, `Addresses.Level` (or `Patterns.Level`), `Offsets.LevelEntityList`, `Offsets.EntityPosition`, `Patterns.Camera` (or `Addresses.Camera`), `Offsets.ViewProj` |
@@ -253,6 +291,29 @@ ShowStatus=1
 X=12
 Y=12
 Notifications=1
+
+[Movement]
+Fly=0
+Jesus=0
+JesusHeight=1.0
+FlySpeed=0.6
+SpeedMultiplier=1
+StepHeight=0.6
+NoFallDamage=0
+
+[Combat]
+; Single-player only. Health-based Kill Aura; no attack function RVA needed.
+KillAura=0
+KillAuraRange=4.0
+KillAuraCps=8.0
+KillAuraPlayers=0
+KillAuraMobs=1
+
+[UI]
+; Multiplier on top of the Windows DPI scale. 1.0 = native size.
+Scale=1.0
+; 1 = follow the game window DPI automatically (recommended).
+DpiScale=1
 
 [Addresses]
 ; RVA of a function called once per frame/tick with (this, deltaTime)
@@ -274,7 +335,8 @@ LevelTime=0x0
 EntityPosition=0x0
 EntityVelocity=0x0     ; Vec3, used by speed multiplier only
 EntityOnGround=0x0     ; bool, used by no-fall-damage
-EntityHealth=0x0       ; float, optional ESP health bars
+EntityInWater=0x0      ; bool, used by Jesus to detect water entry
+EntityHealth=0x0       ; float, ESP health bars + Kill Aura target/health write
 EntityName=0x0
 PlayerVTable=0x0       ; value of the player vtable pointer RVA (for filtering)
 EntityListStride=8

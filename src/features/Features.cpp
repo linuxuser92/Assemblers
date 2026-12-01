@@ -7,6 +7,7 @@
 #include "sdk/Player.h"
 #include "sdk/Types.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -42,16 +43,160 @@ namespace
     uintptr_t s_positionFlyPlayer = 0;
     float s_positionFlyY = 0.0f;
     ULONGLONG s_positionFlyLast = 0;
+
+    // Jesus state. The water surface is captured when the InWater flag first flips on, then
+    // re-asserted after physics so gravity cannot pull the player under.
+    bool s_jesusActive = false;
+    uintptr_t s_jesusPlayer = 0;
+    float s_jesusSurfaceY = 0.0f;
+
+    // Health-mode Kill Aura. Writes are rate-limited and only applied to a living, in-range
+    // entity so a bad health offset cannot be triggered on every tick.
+    ULONGLONG s_killAuraLast = 0;
+    uintptr_t s_killAuraTarget = 0;
+
+    void ResetJesus()
+    {
+        s_jesusActive = false;
+        s_jesusPlayer = 0;
+        s_jesusSurfaceY = 0.0f;
+    }
+
+    void ApplyJesusPre(const Bedrock::Player& player, uintptr_t address)
+    {
+        const auto& s = Config::g_settings;
+        // Fly owns the Y axis when both are enabled; mixing the two would fight every tick.
+        if (!s.jesus || s.fly || !g_offsets.entityPosition || !g_offsets.entityInWater || !address)
+        {
+            ResetJesus();
+            return;
+        }
+
+        bool inWater = false;
+        Vec3 position{};
+        if (!player.InWater(inWater) || !player.Position(position) ||
+            !std::isfinite(position.y))
+        {
+            ResetJesus();
+            return;
+        }
+
+        if (!inWater)
+        {
+            ResetJesus();
+            return;
+        }
+
+        if (!s_jesusActive || s_jesusPlayer != address)
+        {
+            s_jesusSurfaceY = position.y + std::fabs(s.jesusHeight);
+            Log("Jesus engaged at Y=%.2f (surface %.2f)", position.y, s_jesusSurfaceY);
+        }
+        s_jesusActive = true;
+        s_jesusPlayer = address;
+
+        // Treat the player as grounded while over water. This is safe even when No fall damage
+        // already writes the same field, and avoids the sinking swim state.
+        if (g_offsets.entityOnGround)
+        {
+            const bool grounded = true;
+            WriteValue(address + g_offsets.entityOnGround, grounded);
+        }
+
+        // Remove downward velocity so the post-tick position hold is not fighting gravity.
+        if (g_offsets.entityVelocity)
+        {
+            Vec3 velocity{};
+            if (player.Velocity(velocity) && std::isfinite(velocity.y) && velocity.y < 0.0f)
+            {
+                velocity.y = 0.0f;
+                WriteValue(address + g_offsets.entityVelocity, velocity);
+            }
+        }
+    }
+
+    void ApplyJesusPost(const Bedrock::Player& player, uintptr_t address)
+    {
+        const auto& s = Config::g_settings;
+        if (!s.jesus || s.fly || !s_jesusActive || !g_offsets.entityPosition ||
+            !address || address != s_jesusPlayer)
+        {
+            return;
+        }
+
+        Vec3 position{};
+        if (!player.Position(position) || !std::isfinite(position.y)) return;
+
+        position.y = s_jesusSurfaceY;
+        WriteValue(address + g_offsets.entityPosition, position);
+
+        // Re-assert grounded after the original tick as well; physics may have cleared it.
+        if (g_offsets.entityOnGround)
+        {
+            const bool grounded = true;
+            WriteValue(address + g_offsets.entityOnGround, grounded);
+        }
+    }
+
+    void ApplyKillAura()
+    {
+        const auto& s = Config::g_settings;
+        if (!s.killAura || !g_offsets.localPlayerPointer || !g_offsets.levelPointer ||
+            !g_offsets.levelEntityList || !g_offsets.entityPosition || !g_offsets.entityHealth)
+        {
+            s_killAuraLast = 0;
+            s_killAuraTarget = 0;
+            return;
+        }
+
+        const uintptr_t local = Bedrock::Player::Local().Address();
+        if (!local) return;
+
+        const float cps = (std::min)((std::max)(1.0f, s.killAuraCps), 20.0f);
+        const ULONGLONG interval = static_cast<ULONGLONG>(1000.0f / cps);
+        const ULONGLONG now = GetTickCount64();
+        if (s_killAuraLast && now - s_killAuraLast < interval) return;
+
+        const float range = (std::min)((std::max)(0.5f, s.killAuraRange), 16.0f);
+        const std::vector<EntityInfo> entities = g_game.Entities(range);
+
+        const EntityInfo* best = nullptr;
+        for (const EntityInfo& entity : entities)
+        {
+            if (entity.address == local || !entity.hasHealth || !(entity.health > 0.0f)) continue;
+            if (entity.isPlayer ? !s.killAuraPlayers : !s.killAuraMobs) continue;
+            if (!best || entity.distance < best->distance) best = &entity;
+        }
+
+        if (!best)
+        {
+            s_killAuraTarget = 0;
+            return;
+        }
+
+        const float zero = 0.0f;
+        if (!WriteValue(best->address + g_offsets.entityHealth, zero)) return;
+
+        s_killAuraLast = now;
+        if (s_killAuraTarget != best->address)
+        {
+            s_killAuraTarget = best->address;
+            Log("Kill Aura: target 0x%llX dist %.2fm (health mode)",
+                static_cast<unsigned long long>(best->address), best->distance);
+        }
+    }
 }
 
 void Features::ApplyTick()
 {
     const auto& s = Config::g_settings;
-    if (!s.fly && s.speedMultiplier == 1.0f && !s.noFallDamage) return;
+    if (!s.fly && !s.jesus && s.speedMultiplier == 1.0f && !s.noFallDamage) return;
 
     const Bedrock::Player player = Bedrock::Player::Local();
     const uintptr_t address = player.Address();
     if (!address) return;
+
+    ApplyJesusPre(player, address);
 
     // Fly no longer writes velocity. Speed multiplier remains a separate velocity feature.
     if (s.speedMultiplier != 1.0f && g_offsets.entityVelocity)
@@ -75,6 +220,14 @@ void Features::ApplyTick()
 void Features::ApplyTickPost()
 {
     const auto& s = Config::g_settings;
+    const Bedrock::Player player = Bedrock::Player::Local();
+    const uintptr_t address = player.Address();
+
+    // Jesus must run even when Fly is off; it holds the Y axis after physics.
+    if (address) ApplyJesusPost(player, address);
+
+    // Combat runs after physics so a health write is not immediately overwritten.
+    ApplyKillAura();
 
     // Fly is position-only: it never needs EntityVelocity or an ability/CanFly flag.
     // Position is re-asserted after physics so gravity cannot cancel the climb.
@@ -85,8 +238,6 @@ void Features::ApplyTickPost()
         return;
     }
 
-    const Bedrock::Player player = Bedrock::Player::Local();
-    const uintptr_t address = player.Address();
     if (!address) return;
 
     Vec3 position{};

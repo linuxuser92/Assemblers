@@ -70,3 +70,10 @@ bool Bedrock::Actor::OnGround(bool& out) const
     return m_address && g_offsets.entityOnGround &&
            ReadValue(m_address + g_offsets.entityOnGround, out);
 }
+
+bool Bedrock::Actor::InWater(bool& out) const
+{
+    out = false;
+    return m_address && g_offsets.entityInWater &&
+           ReadValue(m_address + g_offsets.entityInWater, out);
+}

@@ -24,6 +24,7 @@ namespace Bedrock
         bool Name(std::string& out) const;
         bool IsPlayer() const;
         bool OnGround(bool& out) const;
+        bool InWater(bool& out) const;
 
     protected:
         uintptr_t m_address = 0;

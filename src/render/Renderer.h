@@ -24,6 +24,9 @@ private:
     void WaitForGpu();
     bool EnsureRenderTarget(UINT index, ID3D12Resource* buffer);
     void SyncSwapChainSize();
+    void ApplyTheme(ImGuiStyle& style);
+    void LoadFonts();
+    void RefreshUiScale();
     HWND FindGameWindow() const;
     ImVec2 PollMousePosition();
 
@@ -55,6 +58,10 @@ private:
     bool m_mouseReady = false;
     bool m_mouseDown[3] = {};
     bool m_mouseOriginLogged = false;
+
+    // Last values applied to the ImGui style, used to detect DPI/user-scale changes.
+    UINT m_lastDpi = 0;
+    float m_lastUserScale = -1.0f;
 };
 
 extern Renderer g_renderer;

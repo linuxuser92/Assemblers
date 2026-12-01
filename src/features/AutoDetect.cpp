@@ -1,4 +1,5 @@
 #include "AutoDetect.h"
+#include "DetectScoring.h"
 #include "sdk/Types.h"
 
 #include <algorithm>
@@ -15,41 +16,22 @@ namespace
     using ReadVec3Fn = bool (*)(uintptr_t, Vec3&);
     constexpr ReadVec3Fn ReadVec3 = Bedrock::ReadValue<Vec3>;
 
-    bool Finite(float value)
-    {
-        return std::isfinite(value);
-    }
-
+    // Thin wrappers keep the scan code readable while the rules themselves live in the
+    // unit-tested AutoDetectScore header.
+    bool Finite(float value) { return AutoDetectScore::Finite(value); }
     bool PlausiblePlayerPosition(const Vec3& p)
     {
-        if (!Finite(p.x) || !Finite(p.y) || !Finite(p.z)) return false;
-        if (std::fabs(p.x) > 1000000.0f || std::fabs(p.z) > 1000000.0f) return false;
-        if (p.y < -300.0f || p.y > 1200.0f) return false;
-        // A real player is rarely exactly at the origin.
-        if (std::fabs(p.x) < 0.01f && std::fabs(p.y) < 0.01f && std::fabs(p.z) < 0.01f)
-            return false;
-        return true;
+        return AutoDetectScore::IsPlausiblePlayerPosition(p);
     }
-
     bool SameVec3(const Vec3& a, const Vec3& b)
     {
-        return std::fabs(a.x - b.x) < 0.001f &&
-               std::fabs(a.y - b.y) < 0.001f &&
-               std::fabs(a.z - b.z) < 0.001f;
+        return AutoDetectScore::IsSameVec3(a, b);
     }
-
     bool PlausibleVelocity(const Vec3& v)
     {
-        if (!Finite(v.x) || !Finite(v.y) || !Finite(v.z)) return false;
-        return std::fabs(v.x) < 500.0f &&
-               std::fabs(v.y) < 500.0f &&
-               std::fabs(v.z) < 500.0f;
+        return AutoDetectScore::IsPlausibleVelocity(v);
     }
-
-    float MaxAbs(const Vec3& v)
-    {
-        return (std::max)({ std::fabs(v.x), std::fabs(v.y), std::fabs(v.z) });
-    }
+    float MaxAbs(const Vec3& v) { return AutoDetectScore::MaxAbs(v); }
 }
 
 std::vector<AutoDetect::PlayerCandidate> AutoDetect::FindPlayerCandidates()
@@ -114,41 +96,49 @@ bool AutoDetect::DetectEntityPosition(uintptr_t player, const Vec3& expected, ui
 
     // Only accept a vector that closely matches known coordinates. The old "largest plausible
     // vector" fallback picked unrelated fields (e.g. 0x1A0 with Y=0) and broke Fly.
+    // A second-best check avoids selecting an arbitrary tie when several fields happen
+    // to be near the supplied coordinates.
     double bestScore = -1.0;
+    double secondBestScore = -1.0;
     uint64_t bestOffset = 0;
 
     for (uint64_t candidate = 0; candidate <= 0x800; candidate += 4)
     {
         Vec3 first{};
         if (!ReadVec3(player + candidate, first)) continue;
-        if (!PlausiblePlayerPosition(first)) continue;
 
         Vec3 second{};
-        if (!ReadVec3(player + candidate, second) || !SameVec3(first, second)) continue;
+        if (!ReadVec3(player + candidate, second)) continue;
+        if (AutoDetectScore::StablePositionScore(first, second) < 0.0) continue;
 
-        const double dx = first.x - expected.x;
-        const double dy = first.y - expected.y;
-        const double dz = first.z - expected.z;
-        const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (distance > 25.0) continue; // coordinates can tick between scan and apply
+        const double score = AutoDetectScore::PositionMatchScore(first, expected);
+        if (score < 0.0) continue; // coordinates can tick, but only a little
 
-        const double score = 1000.0 - distance;
         if (score > bestScore)
         {
+            secondBestScore = bestScore;
             bestScore = score;
             bestOffset = candidate;
         }
+        else if (score > secondBestScore)
+        {
+            secondBestScore = score;
+        }
     }
 
-    if (!bestOffset)
+    // 975 means the match is within 25 blocks; require it to be clearly better than any
+    // other plausible field instead of taking a coin-flip tie.
+    if (!bestOffset || bestScore < 975.0 ||
+        (secondBestScore >= 0.0 && bestScore - secondBestScore < 0.5))
     {
-        Log("AutoDetect: no position vector matched the current coordinates");
+        Log("AutoDetect: no unambiguous position vector matched the current coordinates "
+            "(best %.2f, next %.2f)", bestScore, secondBestScore);
         return false;
     }
 
     offset = bestOffset;
-    Log("AutoDetect: position offset 0x%llX (distance score %.2f)",
-        static_cast<unsigned long long>(bestOffset), bestScore);
+    Log("AutoDetect: position offset 0x%llX (distance %.2f, next best %.2f)",
+        static_cast<unsigned long long>(bestOffset), 1000.0 - bestScore, secondBestScore);
     return true;
 }
 
@@ -174,38 +164,46 @@ bool AutoDetect::DetectEntityHealth(uintptr_t player, uint64_t& offset)
     if (!player) return false;
 
     double bestScore = -1.0;
+    double secondBestScore = -1.0;
     uint64_t bestOffset = 0;
 
     for (uint64_t candidate = 0; candidate <= 0x800; candidate += 4)
     {
         float first = 0.0f;
         if (!ReadValue(player + candidate, first)) continue;
-        if (!Finite(first) || first <= 0.0f || first > 1000.0f) continue;
 
         float second = 0.0f;
-        if (!ReadValue(player + candidate, second) || !Finite(second)) continue;
+        if (!ReadValue(player + candidate, second)) continue;
         if (std::fabs(first - second) > 0.001f) continue;
 
-        // Bedrock entities normally have 20.0 health when full. Prefer values close to
-        // that, then fall back to any small stable positive float.
-        const double distanceFromFull = std::fabs(static_cast<double>(first) - 20.0);
-        const double score = 100.0 - distanceFromFull;
+        // Bedrock entities normally have 20.0 health. HealthScore rejects coordinates,
+        // timestamps and other unrelated floats that used to win this scan.
+        const double score = AutoDetectScore::HealthScore(first);
+        if (score < 0.0) continue;
+
         if (score > bestScore)
         {
+            secondBestScore = bestScore;
             bestScore = score;
             bestOffset = candidate;
         }
+        else if (score > secondBestScore)
+        {
+            secondBestScore = score;
+        }
     }
 
-    if (!bestOffset)
+    if (!bestOffset || bestScore < 20.0 ||
+        (secondBestScore >= 0.0 && bestScore - secondBestScore < 2.0))
     {
-        Log("AutoDetect: no stable health-like float found in the player object");
+        Log("AutoDetect: no unambiguous health-like float found in the player object "
+            "(best %.2f, next %.2f)", bestScore, secondBestScore);
         return false;
     }
 
     offset = bestOffset;
-    Log("AutoDetect: health offset 0x%llX (score %.2f)",
-        static_cast<unsigned long long>(bestOffset), bestScore);
+    Log("AutoDetect: health offset 0x%llX (score %.2f, next best %.2f)",
+        static_cast<unsigned long long>(bestOffset), bestScore, secondBestScore);
     return true;
 }
 
@@ -222,6 +220,9 @@ std::vector<AutoDetect::VelocityCandidate> AutoDetect::FindVelocityCandidates(
     {
         Vec3 value{};
         if (!ReadVec3(player + offset, value)) continue;
+
+        Vec3 repeated{};
+        if (!ReadVec3(player + offset, repeated) || !SameVec3(value, repeated)) continue;
         if (!PlausibleVelocity(value)) continue;
 
         // Standing velocity is all-zero. Only exclude it when we actually know the player's
@@ -292,19 +293,13 @@ bool AutoDetect::UpdateVelocityScan(VelocitySession& session, bool jumpHeld, uin
         if (!PlausibleVelocity(after)) { ++rejected; continue; }
 
         const Vec3& before = session.before[i];
-        const double dy = static_cast<double>(after.y) - before.y;
-        const double dx = static_cast<double>(after.x) - before.x;
-        const double dz = static_cast<double>(after.z) - before.z;
-        if (!Finite(static_cast<float>(dy)) || !Finite(static_cast<float>(dx)) ||
-            !Finite(static_cast<float>(dz))) continue;
-        if (std::fabs(dy) > 50.0 || std::fabs(dx) > 50.0 || std::fabs(dz) > 50.0)
+        const double score = AutoDetectScore::VelocityChangeScore(before, after);
+        if (score < 0.0)
         {
             ++rejected;
             continue; // impossible for one jump frame
         }
 
-        // A jump changes vertical velocity first and most, so weight Y heavily.
-        const double score = std::fabs(dy) * 10.0 + std::fabs(dx) + std::fabs(dz);
         if (score > session.bestScore)
         {
             session.bestScore = score;
@@ -321,7 +316,8 @@ bool AutoDetect::UpdateVelocityScan(VelocitySession& session, bool jumpHeld, uin
     if (session.rejectedSamples)
         Log("AutoDetect: rejected %zu impossible velocity samples", session.rejectedSamples);
 
-    if (session.bestScore > 0.01 && session.bestScore < 500.0 && session.bestOffset != 0)
+    // 0.2 rejects single-frame float noise; a real jump produces a much larger change.
+    if (session.bestScore > 0.2 && session.bestScore < 500.0 && session.bestOffset != 0)
     {
         offset = session.bestOffset;
         Log("AutoDetect: velocity offset 0x%llX (score %.3f over %llu ms)",
@@ -371,10 +367,10 @@ std::vector<AutoDetect::VelocityCandidate> AutoDetect::FindPositionCandidates(
 
         Vec3 first{};
         if (!ReadVec3(player + offset, first)) continue;
-        if (!PlausiblePlayerPosition(first)) continue;
 
         Vec3 second{};
-        if (!ReadVec3(player + offset, second) || !SameVec3(first, second)) continue;
+        if (!ReadVec3(player + offset, second)) continue;
+        if (AutoDetectScore::StablePositionScore(first, second) < 0.0) continue;
 
         results.push_back({ offset, first });
         if (results.size() >= 128) break;
@@ -430,22 +426,19 @@ bool AutoDetect::UpdatePositionScan(PositionSession& session, bool moveHeld, uin
     {
         Vec3 current{};
         if (!ReadVec3(session.player + candidate.offset, current)) continue;
-        if (!PlausiblePlayerPosition(current)) continue;
 
-        const Vec3 delta{ current.x - candidate.value.x,
-                          current.y - candidate.value.y,
-                          current.z - candidate.value.z };
-        const float magnitude = MaxAbs(delta);
-        if (!Finite(magnitude) || magnitude < 0.005f) continue;
-        if (magnitude > 10.0f)
+        const double score = AutoDetectScore::MovementPositionScore(candidate.value, current);
+        if (score < 0.0)
         {
-            ++rejected;
+            const Vec3 delta{ current.x - candidate.value.x, current.y - candidate.value.y,
+                              current.z - candidate.value.z };
+            if (MaxAbs(delta) > 10.0f) ++rejected;
             continue;
         }
 
-        if (magnitude > session.bestScore)
+        if (score > session.bestScore)
         {
-            session.bestScore = magnitude;
+            session.bestScore = score;
             session.bestOffset = candidate.offset;
         }
     }
@@ -458,7 +451,9 @@ bool AutoDetect::UpdatePositionScan(PositionSession& session, bool moveHeld, uin
     if (session.rejectedSamples)
         Log("AutoDetect: rejected %zu impossible position samples", session.rejectedSamples);
 
-    if (session.bestScore > 0.01 && session.bestScore < 10.0 && session.bestOffset != 0)
+    // MovementPositionScore is horizontal blocks * 10, so this accepts real walking but
+    // still rejects a field that barely moved or jumped more than 10 blocks.
+    if (session.bestScore > 0.5 && session.bestScore < 100.0 && session.bestOffset != 0)
     {
         offset = session.bestOffset;
         Log("AutoDetect: position offset 0x%llX (movement score %.3f over %llu ms)",
@@ -579,11 +574,14 @@ namespace
                             sizeof(begin));
                 std::memcpy(&end, reinterpret_cast<const void*>(listAddress + sizeof(uintptr_t)),
                             sizeof(end));
-                if (end <= begin || (end - begin) > 0x100000 || (end - begin) < 8) continue;
+                const uintptr_t span = end - begin;
+                if (end <= begin || span > 0x100000 || span < 8) continue;
                 if (!CanRead(reinterpret_cast<const void*>(begin), 8)) continue;
 
                 for (const int stride : { 8, 16 })
                 {
+                    if (span % static_cast<uintptr_t>(stride) != 0) continue;
+
                     int count = 0;
                     bool containsPlayer = false;
                     for (size_t i = 0; i < 64; ++i)
@@ -603,7 +601,8 @@ namespace
                         if (entity == player) containsPlayer = true;
                     }
 
-                    const int score = count + (containsPlayer ? 100 : 0);
+                    const int score = AutoDetectScore::LevelScore(count, containsPlayer,
+                                                                   span, stride);
                     if (score > best.score)
                         best = { global.rva, offset, stride, score };
                 }
@@ -620,32 +619,6 @@ namespace
         bool transposed = false;
         double score = 0.0;
     };
-
-    bool ProjectMatrix(const float* values, bool transposed, const Vec3& point,
-                       float viewportX, float viewportY, ImVec2& screen)
-    {
-        for (int i = 0; i < 16; ++i)
-            if (!Finite(values[i]) || std::fabs(values[i]) > 1000000.0f) return false;
-
-        DirectX::XMMATRIX raw = DirectX::XMMatrixIdentity();
-        std::memcpy(&raw, values, sizeof(raw));
-        const DirectX::XMMATRIX matrix =
-            transposed ? DirectX::XMMatrixTranspose(raw) : raw;
-
-        const DirectX::XMVECTOR clip = DirectX::XMVector4Transform(
-            DirectX::XMVectorSet(point.x, point.y, point.z, 1.0f), matrix);
-        const float w = DirectX::XMVectorGetW(clip);
-        if (!Finite(w) || w <= 0.0001f) return false;
-
-        const float ndcX = DirectX::XMVectorGetX(clip) / w;
-        const float ndcY = DirectX::XMVectorGetY(clip) / w;
-        if (!Finite(ndcX) || !Finite(ndcY)) return false;
-        if (ndcX < -1.5f || ndcX > 1.5f || ndcY < -1.5f || ndcY > 1.5f) return false;
-
-        screen.x = (ndcX * 0.5f + 0.5f) * viewportX;
-        screen.y = (0.5f - ndcY * 0.5f) * viewportY;
-        return true;
-    }
 
     CameraHit DetectCamera(const std::vector<AutoDetect::GlobalPointer>& globals,
                            const Vec3& playerPosition, float viewportX, float viewportY)
@@ -667,13 +640,9 @@ namespace
                 for (const bool transposed : { false, true })
                 {
                     ImVec2 screen{};
-                    if (!ProjectMatrix(values, transposed, playerPosition,
-                                       viewportX, viewportY, screen)) continue;
-
-                    const double dx = (screen.x - viewportX * 0.5f) / viewportX;
-                    const double dy = (screen.y - viewportY * 0.5f) / viewportY;
-                    const double distance = std::sqrt(dx * dx + dy * dy);
-                    const double score = 1.0 / (0.01 + distance);
+                    const double score = AutoDetectScore::ProjectionScore(
+                        values, transposed, playerPosition, viewportX, viewportY, screen);
+                    if (score < 0.0) continue;
                     if (score > best.score)
                         best = { global.rva, offset, transposed, score };
                 }

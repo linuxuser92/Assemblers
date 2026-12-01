@@ -1,5 +1,5 @@
 ; Copy this file next to BedrockMenu.dll as BedrockMenu.ini
-; Hotkeys: Insert = menu, F9 = debug console (live log), End = unload.
+; Hotkeys: Insert = menu, F1-F7 = toggles, F9 = debug console (live log), End = unload.
 ; All addresses are RVAs (address - game module base). 0 = feature disabled.
 
 [General]
@@ -11,6 +11,29 @@ DisableImGuiInput=1
 DisableLateHook=1
 ; 0 = enable D3D12 hooks + overlay
 DisableD3DHooks=1
+
+[Movement]
+Fly=0
+Jesus=0
+JesusHeight=1.0
+FlySpeed=0.6
+SpeedMultiplier=1
+StepHeight=0.6
+NoFallDamage=0
+
+[Combat]
+; Health-based Kill Aura. Single-player only; no vanilla loot/death effects.
+KillAura=0
+KillAuraRange=4.0
+KillAuraCps=8.0
+KillAuraPlayers=0
+KillAuraMobs=1
+
+[UI]
+; Multiplier on top of the Windows DPI scale. 1.0 = native size.
+Scale=1.0
+; 1 = follow the game window DPI automatically (recommended).
+DpiScale=1
 
 [Addresses]
 Tick=0x0
@@ -24,6 +47,8 @@ EntityListStride=8
 EntityPosition=0x0
 EntityVelocity=0x0
 EntityOnGround=0x0
+; bool: lets Jesus detect when the local player enters water
+EntityInWater=0x0
 EntityHealth=0x0
 EntityName=0x0
 PlayerVTable=0x0

@@ -10,6 +10,11 @@ namespace Config
         return (DataDir() / L"BedrockMenu.ini").wstring();
     }
 
+    std::wstring ProfilesIniPath()
+    {
+        return (DataDir() / L"BedrockMenu.profiles.ini").wstring();
+    }
+
     static void ReadBool(const wchar_t* section, const wchar_t* key, bool& value)
     {
         value = GetPrivateProfileIntW(section, key, value ? 1 : 0, IniPath().c_str()) != 0;
@@ -51,10 +56,18 @@ namespace Config
         ReadFloat(L"ESP", L"MaxDistance", s.espMaxDistance);
 
         ReadBool(L"Movement", L"Fly", s.fly);
+        ReadBool(L"Movement", L"Jesus", s.jesus);
+        ReadFloat(L"Movement", L"JesusHeight", s.jesusHeight);
         ReadFloat(L"Movement", L"FlySpeed", s.flySpeed);
         ReadFloat(L"Movement", L"SpeedMultiplier", s.speedMultiplier);
         ReadFloat(L"Movement", L"StepHeight", s.stepHeight);
         ReadBool(L"Movement", L"NoFallDamage", s.noFallDamage);
+
+        ReadBool(L"Combat", L"KillAura", s.killAura);
+        ReadFloat(L"Combat", L"KillAuraRange", s.killAuraRange);
+        ReadFloat(L"Combat", L"KillAuraCps", s.killAuraCps);
+        ReadBool(L"Combat", L"KillAuraPlayers", s.killAuraPlayers);
+        ReadBool(L"Combat", L"KillAuraMobs", s.killAuraMobs);
 
         ReadBool(L"World", L"Fullbright", s.fullbright);
         ReadFloat(L"World", L"Brightness", s.brightness);
@@ -71,6 +84,8 @@ namespace Config
         ReadFloat(L"HUD", L"X", s.hudX);
         ReadFloat(L"HUD", L"Y", s.hudY);
         ReadBool(L"HUD", L"Notifications", s.notificationsEnabled);
+        ReadFloat(L"UI", L"Scale", s.uiScale);
+        ReadBool(L"UI", L"DpiScale", s.uiDpiScale);
 
         ReadBool(L"General", L"ShowConsole", s.showConsole);
         ReadBool(L"General", L"DisableImGuiInput", s.disableImGuiInput);
@@ -96,10 +111,18 @@ namespace Config
         WriteValue(L"ESP", L"MaxDistance", FloatString(s.espMaxDistance));
 
         WriteValue(L"Movement", L"Fly", s.fly ? L"1" : L"0");
+        WriteValue(L"Movement", L"Jesus", s.jesus ? L"1" : L"0");
+        WriteValue(L"Movement", L"JesusHeight", FloatString(s.jesusHeight));
         WriteValue(L"Movement", L"FlySpeed", FloatString(s.flySpeed));
         WriteValue(L"Movement", L"SpeedMultiplier", FloatString(s.speedMultiplier));
         WriteValue(L"Movement", L"StepHeight", FloatString(s.stepHeight));
         WriteValue(L"Movement", L"NoFallDamage", s.noFallDamage ? L"1" : L"0");
+
+        WriteValue(L"Combat", L"KillAura", s.killAura ? L"1" : L"0");
+        WriteValue(L"Combat", L"KillAuraRange", FloatString(s.killAuraRange));
+        WriteValue(L"Combat", L"KillAuraCps", FloatString(s.killAuraCps));
+        WriteValue(L"Combat", L"KillAuraPlayers", s.killAuraPlayers ? L"1" : L"0");
+        WriteValue(L"Combat", L"KillAuraMobs", s.killAuraMobs ? L"1" : L"0");
 
         WriteValue(L"World", L"Fullbright", s.fullbright ? L"1" : L"0");
         WriteValue(L"World", L"Brightness", FloatString(s.brightness));
@@ -116,6 +139,8 @@ namespace Config
         WriteValue(L"HUD", L"X", FloatString(s.hudX));
         WriteValue(L"HUD", L"Y", FloatString(s.hudY));
         WriteValue(L"HUD", L"Notifications", s.notificationsEnabled ? L"1" : L"0");
+        WriteValue(L"UI", L"Scale", FloatString(s.uiScale));
+        WriteValue(L"UI", L"DpiScale", s.uiDpiScale ? L"1" : L"0");
 
         WriteValue(L"General", L"ShowConsole", s.showConsole ? L"1" : L"0");
         WriteValue(L"General", L"DisableImGuiInput", s.disableImGuiInput ? L"1" : L"0");
