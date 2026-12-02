@@ -7,6 +7,7 @@
 #include "AutoDetect.h"
 #include "sdk/Offsets.h"
 #include "sdk/Player.h"
+#include "sdk/SignatureResolver.h"
 #include "sdk/Types.h"
 
 #include <imgui_internal.h>
@@ -28,6 +29,7 @@ static bool s_offsetsWindowOpen = false;
 static bool s_settingsWindowOpen = false;
 static OffsetEditor s_offsetEditor;
 static bool s_offsetEditorLoaded = false;
+static SignatureResolver::Report s_signatureReport;
 
 static std::vector<AutoDetect::PlayerCandidate> s_playerCandidates;
 static AutoDetect::VelocitySession s_velocitySession;
@@ -196,10 +198,15 @@ namespace
         // manual edits before the first successful detection/save.
         if (!OffsetProfiles::LoadForCurrentModule(s_offsetEditor))
             s_offsetEditor.LoadFromIni();
+        s_signatureReport = SignatureResolver::Resolve(s_offsetEditor, false);
     }
 
     void ApplyEditorOffsets()
     {
+        // Resolve patterns first. This fills only fields that are still zero, so manual
+        // values and the current version profile keep precedence.
+        s_signatureReport = SignatureResolver::Resolve(s_offsetEditor, true);
+
         s_offsetEditor.SaveToIni();
         if (s_offsetEditor.HasAnyOffset())
             OffsetProfiles::SaveForCurrentModule(s_offsetEditor);
@@ -972,13 +979,106 @@ namespace
                 ImGui::Checkbox("MatrixTransposed", &s_offsetEditor.matrixTransposed);
                 ImGui::Columns(1);
 
-                SectionHeader("PATTERNS");
-                Hint("Optional signatures used when the Level/Camera RVAs are unknown. "
-                     "Format: 48 8B 05 ?? ?? ?? ??");
+                SectionHeader("SIGNATURE RESOLVER");
+                Hint("Patterns fill only missing root RVAs. Manual and profile values always "
+                     "win. A pattern normally points at a RIP-relative instruction; use "
+                     "rip: to force that, or direct: when the match address itself is the "
+                     "RVA. Save & apply persists resolved values and signatures.");
+                ImGui::InputText("Tick pattern", s_offsetEditor.tickPattern,
+                                 static_cast<int>(sizeof(s_offsetEditor.tickPattern)));
+                ImGui::InputText("LocalPlayer pattern", s_offsetEditor.localPlayerPattern,
+                                 static_cast<int>(sizeof(s_offsetEditor.localPlayerPattern)));
+                ImGui::InputText("Gamma pattern", s_offsetEditor.gammaPattern,
+                                 static_cast<int>(sizeof(s_offsetEditor.gammaPattern)));
                 ImGui::InputText("Level pattern", s_offsetEditor.levelPattern,
                                  static_cast<int>(sizeof(s_offsetEditor.levelPattern)));
                 ImGui::InputText("Camera pattern", s_offsetEditor.cameraPattern,
                                  static_cast<int>(sizeof(s_offsetEditor.cameraPattern)));
+
+                if (ImGui::Button("Resolve signatures"))
+                {
+                    s_signatureReport = SignatureResolver::Resolve(s_offsetEditor, true);
+                    if (s_signatureReport.applied)
+                    {
+                        s_setupStatus = "Signatures filled missing RVAs. Press Save & apply.";
+                        NotifyColored(IM_COL32(110, 255, 140, 255),
+                                      "Resolved %d missing RVA(s)", s_signatureReport.applied);
+                    }
+                    else
+                    {
+                        s_setupStatus = "No missing RVA was filled. Check the pattern status.";
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Learn from current RVAs"))
+                {
+                    const int learned = SignatureResolver::LearnPatterns(s_offsetEditor);
+                    s_signatureReport = SignatureResolver::Resolve(s_offsetEditor, true);
+                    s_setupStatus = learned
+                        ? "Learned signatures for known RVAs. Press Save & apply."
+                        : "No unique code reference was found for the known RVAs.";
+                    if (learned)
+                        NotifyColored(IM_COL32(110, 255, 140, 255),
+                                      "Learned %d signature(s)", learned);
+                    else
+                        NotifyColored(IM_COL32(255, 190, 100, 255),
+                                      "No unique signature could be learned");
+                }
+
+                if (!s_signatureReport.entries.empty())
+                {
+                    const ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchProp |
+                                                  ImGuiTableFlags_RowBg |
+                                                  ImGuiTableFlags_NoSavedSettings;
+                    if (ImGui::BeginTable("##signature.status", 4, flags))
+                    {
+                        ImGui::TableSetupColumn("##target", ImGuiTableColumnFlags_WidthStretch,
+                                                0.34f);
+                        ImGui::TableSetupColumn("##state", ImGuiTableColumnFlags_WidthStretch,
+                                                0.28f);
+                        ImGui::TableSetupColumn("##rva", ImGuiTableColumnFlags_WidthStretch,
+                                                0.22f);
+                        ImGui::TableSetupColumn("##match", ImGuiTableColumnFlags_WidthStretch,
+                                                0.16f);
+                        ImGui::TableHeadersRow();
+                        for (const auto& entry : s_signatureReport.entries)
+                        {
+                            ImGui::TableNextRow();
+                            ImGui::TableNextColumn();
+                            ImGui::TextUnformatted(entry.name);
+                            ImGui::TableNextColumn();
+
+                            const bool good = entry.state == SignatureResolver::State::Applied ||
+                                              entry.state == SignatureResolver::State::Matches;
+                            const bool bad = entry.state == SignatureResolver::State::Invalid ||
+                                             entry.state == SignatureResolver::State::NotFound ||
+                                             entry.state == SignatureResolver::State::Ambiguous ||
+                                             entry.state == SignatureResolver::State::Rejected;
+                            const ImVec4 color = good ? ImVec4(0.38f, 0.92f, 0.60f, 1.0f)
+                                              : bad ? ImVec4(1.0f, 0.46f, 0.42f, 1.0f)
+                                                    : ImVec4(0.64f, 0.69f, 0.78f, 1.0f);
+                            ImGui::TextColored(color, "%s",
+                                               SignatureResolver::StateLabel(entry.state));
+                            if (ImGui::IsItemHovered() && !entry.detail.empty())
+                                ImGui::SetTooltip("%s", entry.detail.c_str());
+
+                            ImGui::TableNextColumn();
+                            if (entry.resolvedRva)
+                                ImGui::Text("0x%llX",
+                                            static_cast<unsigned long long>(entry.resolvedRva));
+                            else
+                                ImGui::TextDisabled("-");
+
+                            ImGui::TableNextColumn();
+                            if (entry.match)
+                                ImGui::Text("0x%llX",
+                                            static_cast<unsigned long long>(entry.match));
+                            else
+                                ImGui::TextDisabled("-");
+                        }
+                        ImGui::EndTable();
+                    }
+                }
 
                 SectionHeader("AUTO-DETECT");
                 Hint("Scans game memory for a player-like position. Filter by your current "

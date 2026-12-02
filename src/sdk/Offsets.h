@@ -65,6 +65,9 @@ struct OffsetEditor
     int entityListStride = 8;
     bool matrixTransposed = false;
 
+    char tickPattern[256] = {};
+    char localPlayerPattern[256] = {};
+    char gammaPattern[256] = {};
     char levelPattern[256] = {};
     char cameraPattern[256] = {};
 

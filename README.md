@@ -20,8 +20,9 @@ This is experimental software. Read this before reporting an issue:
 
 - **Single-player only.** Never use it on Realms, servers, or anyone else's session.
 - **Offsets are version-specific and not bundled.** Every game update changes them. A feature
-  showing `MISSING` in the menu stays disabled until you fill in the matching `[Addresses]` /
-  `[Offsets]` values or run **Auto-detect** successfully.
+  showing `MISSING` in the menu stays disabled until the matching `[Addresses]` / `[Offsets]`
+  value is known. Missing root RVAs can be filled by the **signature resolver** from
+  `[Patterns]`, or by **Auto-detect** for entity/ESP offsets.
 - **Fly is position-only.** It needs `Addresses.LocalPlayer` and `Offsets.EntityPosition`; it
   never writes `EntityVelocity` and does not use an ability/CanFly flag. Hold **`Space`** to
   climb, hold **`Ctrl`** to descend, and release both to hover. The configured `FlySpeed`
@@ -39,9 +40,10 @@ This is experimental software. Read this before reporting an issue:
 - **Kill Aura is health-based:** it needs `LevelEntityList`, `EntityPosition`, and `EntityHealth`,
   and writes `0` to the nearest valid target. No attack function RVA is required, but vanilla loot,
   XP, and death effects are not triggered. Target mobs are enabled by default; players are off.
-- **ESP requires several values:** `LocalPlayer`, `Level` (or `Patterns.Level`),
-  `LevelEntityList`, `EntityPosition`, `Camera` (or `Patterns.Camera`), and `ViewProj`. Missing ones
-  are marked `MISSING` in the ESP window, and the HUD shows `unavailable` for coordinates/speed.
+- **ESP requires several values:** `LocalPlayer` (or `Patterns.LocalPlayer`), `Level` (or
+  `Patterns.Level`), `LevelEntityList`, `EntityPosition`, `Camera` (or `Patterns.Camera`), and
+  `ViewProj`. Missing ones are marked `MISSING` in the ESP window, and the HUD shows `unavailable`
+  for coordinates/speed.
 - **Auto-detect is a heuristic read-only scan.** False positives are possible; use **Filter by
   coordinates** with your real X/Y/Z when you can. In Bedrock, coordinates are at
   **Settings → World → Game → World options → Show coordinates** — not under Video.
@@ -252,6 +254,39 @@ All addresses are **RVAs relative to the Minecraft module base** — ASLR is han
 If a value is `0`, that feature is simply disabled. The menu now shows green `OK` / red `MISSING`
 statuses for each requirement, so you can see exactly what is holding a feature back.
 
+### Signature resolver
+
+`[Patterns]` maps a byte signature to each root RVA: `Tick`, `LocalPlayer`, `Gamma`, `Level`, and
+`Camera`. Patterns are evaluated at startup and by **Resolve signatures** in the Offsets window. A
+pattern only fills a missing value: a non-zero `[Addresses]` or version-profile RVA always wins. For
+example:
+
+```ini
+[Addresses]
+LocalPlayer=0x0
+[Patterns]
+LocalPlayer=48 8B 05 ?? ?? ?? ?? 48 85 C0
+```
+
+The resolver follows the first instruction's RIP-relative operand (or direct call/jump) and accepts
+the result only when exactly one address survives validation:
+
+| Target | Validation |
+| --- | --- |
+| `Tick` | must be inside the module and executable |
+| `LocalPlayer`, `Level`, `Camera` | must be a writable, readable 8-byte pointer slot |
+| `Gamma` | must be a writable float in a plausible brightness range |
+
+Use `rip:` to force reference resolution, or `direct:` when the pattern itself matches the data
+address rather than an instruction that references it. Invalid, missing, ambiguous, or rejected
+patterns are shown in the Offsets status table with a tooltip explaining the failure.
+
+**Learn from current RVAs** finds a unique code reference for each known RVA and writes a
+displacement-wildcarded signature into the empty `[Patterns]` fields. This is how to preserve
+working offsets discovered by Auto-detect as signatures for later launches. Press **Save & apply**
+to persist the learned patterns; patterns and resolved RVAs are stored in the current version
+profile with the other offsets.
+
 ### Version profiles
 
 Successful detection or **Save & apply** also writes `BedrockMenu.profiles.ini` next to the DLL.
@@ -269,14 +304,14 @@ near the viewport centre. This trades a few manual retries for far fewer bad off
 
 | Feature | Required INI values |
 | --- | --- |
-| Fly | `Addresses.LocalPlayer`, `Offsets.EntityPosition` |
-| Jesus | `Addresses.LocalPlayer`, `Offsets.EntityPosition`, `Offsets.EntityInWater` (`Offsets.EntityOnGround` / `EntityVelocity` are used when present) |
-| Kill Aura | `Addresses.LocalPlayer`, `Addresses.Level`, `Offsets.LevelEntityList`, `Offsets.EntityPosition`, `Offsets.EntityHealth` |
-| Speed multiplier | `Addresses.LocalPlayer`, `Offsets.EntityVelocity` |
-| No fall damage | `Addresses.LocalPlayer`, `Offsets.EntityOnGround` |
-| ESP | `Addresses.LocalPlayer`, `Addresses.Level` (or `Patterns.Level`), `Offsets.LevelEntityList`, `Offsets.EntityPosition`, `Patterns.Camera` (or `Addresses.Camera`), `Offsets.ViewProj` |
+| Fly | `Addresses.LocalPlayer` (or `Patterns.LocalPlayer`), `Offsets.EntityPosition` |
+| Jesus | `Addresses.LocalPlayer` (or `Patterns.LocalPlayer`), `Offsets.EntityPosition`, `Offsets.EntityInWater` (`Offsets.EntityOnGround` / `EntityVelocity` are used when present) |
+| Kill Aura | `Addresses.LocalPlayer` (or `Patterns.LocalPlayer`), `Addresses.Level` (or `Patterns.Level`), `Offsets.LevelEntityList`, `Offsets.EntityPosition`, `Offsets.EntityHealth` |
+| Speed multiplier | `Addresses.LocalPlayer` (or `Patterns.LocalPlayer`), `Offsets.EntityVelocity` |
+| No fall damage | `Addresses.LocalPlayer` (or `Patterns.LocalPlayer`), `Offsets.EntityOnGround` |
+| ESP | `Addresses.LocalPlayer` (or `Patterns.LocalPlayer`), `Addresses.Level` (or `Patterns.Level`), `Offsets.LevelEntityList`, `Offsets.EntityPosition`, `Patterns.Camera` (or `Addresses.Camera`), `Offsets.ViewProj` |
 | ESP health bars | `Offsets.EntityHealth` (optional — bars are hidden when missing) |
-| Fullbright | `Addresses.Gamma` |
+| Fullbright | `Addresses.Gamma` (or `Patterns.Gamma`) |
 | Set time | `Addresses.Level` (or `Patterns.Level`), `Offsets.LevelTime` |
 
 `Addresses.Tick` is optional: without it, movement is applied from the render loop instead.
@@ -345,9 +380,12 @@ ViewProj=0x0
 MatrixTransposed=0
 
 [Patterns]
-; Byte signatures for finding pointers when RVAs aren't known.
-; Format: "48 8B 05 ?? ?? ?? ??" (?? = wildcard), result = RVA of the
-; instruction start; use Addresses=... if you already know it.
+; Signature fallbacks for missing root RVAs. A non-zero [Addresses] value wins.
+; Format: "48 8B 05 ?? ?? ?? ??" (?? = wildcard).
+; rip: forces RIP-relative resolution; direct: uses the match as the RVA.
+Tick=
+LocalPlayer=
+Gamma=
 Level=
 Camera=
 ```

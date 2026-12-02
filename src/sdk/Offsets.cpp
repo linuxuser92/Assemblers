@@ -1,5 +1,6 @@
 #include "Offsets.h"
 #include "Config.h"
+#include "SignatureResolver.h"
 #include "utils/Memory.h"
 
 #include <cstdio>
@@ -49,23 +50,6 @@ namespace
         wchar_t buf[256] = {};
         GetPrivateProfileStringW(L"Patterns", key, L"", buf, 256, path.c_str());
         return Narrow(std::wstring(buf));
-    }
-
-    // Patterns usually point at an instruction like `48 8B 05 ?? ?? ?? ??` (mov rax, [rip+X]).
-    // Resolve the RIP-relative operand when present; otherwise use the match address itself.
-    uintptr_t ResolvePattern(const std::string& pattern)
-    {
-        if (pattern.empty()) return 0;
-        const uintptr_t match = Memory::ScanGame(pattern);
-        if (!match) return 0;
-
-        if (!CanRead(reinterpret_cast<const void*>(match), 6)) return match;
-        const auto* bytes = reinterpret_cast<const uint8_t*>(match);
-        const bool isCall = bytes[0] == 0xE8 || bytes[0] == 0xE9;
-        const bool isRipMov = (bytes[0] == 0x48 || bytes[0] == 0x4C) &&
-                              (bytes[1] == 0x8B || bytes[1] == 0x8D || bytes[1] == 0x89) &&
-                              ((bytes[2] & 0xC7) == 0x05);
-        return (isRipMov || isCall) ? Memory::FollowRipRelative(match) : match;
     }
 
     void WriteRvaTo(const std::wstring& path, const wchar_t* section,
@@ -143,6 +127,10 @@ void OffsetEditor::LoadFrom(const std::wstring& path)
     viewProj = static_cast<uint64_t>(ReadRvaFrom(path, L"Offsets", L"ViewProj"));
     matrixTransposed = ReadRvaFrom(path, L"Offsets", L"MatrixTransposed") != 0;
 
+    CopyPattern(tickPattern, sizeof(tickPattern), ReadPatternFrom(path, L"Tick"));
+    CopyPattern(localPlayerPattern, sizeof(localPlayerPattern),
+                ReadPatternFrom(path, L"LocalPlayer"));
+    CopyPattern(gammaPattern, sizeof(gammaPattern), ReadPatternFrom(path, L"Gamma"));
     CopyPattern(levelPattern, sizeof(levelPattern), ReadPatternFrom(path, L"Level"));
     CopyPattern(cameraPattern, sizeof(cameraPattern), ReadPatternFrom(path, L"Camera"));
 }
@@ -172,6 +160,10 @@ void OffsetEditor::SaveTo(const std::wstring& path) const
     WritePrivateProfileStringW(L"Offsets", L"MatrixTransposed",
                                matrixTransposed ? L"1" : L"0", path.c_str());
 
+    WritePrivateProfileStringW(L"Patterns", L"Tick", Widen(tickPattern).c_str(), path.c_str());
+    WritePrivateProfileStringW(L"Patterns", L"LocalPlayer",
+                               Widen(localPlayerPattern).c_str(), path.c_str());
+    WritePrivateProfileStringW(L"Patterns", L"Gamma", Widen(gammaPattern).c_str(), path.c_str());
     WritePrivateProfileStringW(L"Patterns", L"Level", Widen(levelPattern).c_str(), path.c_str());
     WritePrivateProfileStringW(L"Patterns", L"Camera", Widen(cameraPattern).c_str(), path.c_str());
 }
@@ -182,6 +174,7 @@ bool OffsetEditor::HasAnyOffset() const
            levelEntityList || levelTime || entityListStride != 8 ||
            entityPosition || entityVelocity || entityOnGround || entityInWater ||
            entityHealth || entityName || playerVTable || viewProj || matrixTransposed ||
+           tickPattern[0] || localPlayerPattern[0] || gammaPattern[0] ||
            levelPattern[0] || cameraPattern[0];
 }
 
@@ -245,6 +238,11 @@ void Offsets::Load()
             Log("Offsets: no version profile for %s; using BedrockMenu.ini", profileKey.c_str());
     }
 
+    // Signature patterns are a fallback for missing root RVAs. Manual values and values
+    // loaded from the version profile always win; resolved fields stay unsaved until the
+    // user presses Save & apply.
+    SignatureResolver::Resolve(editor, true);
+
     const uintptr_t tickRva = static_cast<uintptr_t>(editor.tick);
     const uintptr_t localPlayerRva = static_cast<uintptr_t>(editor.localPlayer);
     const uintptr_t gammaRva = static_cast<uintptr_t>(editor.gamma);
@@ -271,11 +269,6 @@ void Offsets::Load()
     gammaAddress = Absolute(gammaRva);
     levelPointer = Absolute(levelRva);
     cameraPointer = Absolute(cameraRva);
-
-    const uintptr_t levelFromPattern = ResolvePattern(editor.levelPattern);
-    const uintptr_t cameraFromPattern = ResolvePattern(editor.cameraPattern);
-    if (levelPointer == 0 && levelFromPattern) levelPointer = levelFromPattern;
-    if (cameraPointer == 0 && cameraFromPattern) cameraPointer = cameraFromPattern;
 
     Log("Offsets: base=0x%llX tick=0x%llX localPlayer=0x%llX level=0x%llX camera=0x%llX profile=%s",
         static_cast<unsigned long long>(g_gameBase),

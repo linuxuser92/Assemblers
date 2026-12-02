@@ -36,9 +36,12 @@ Scale=1.0
 DpiScale=1
 
 [Addresses]
+; Root RVAs. A non-zero value here always wins over a [Patterns] signature.
 Tick=0x0
 LocalPlayer=0x0
 Gamma=0x0
+Level=0x0
+Camera=0x0
 
 [Offsets]
 LevelEntityList=0x0
@@ -56,5 +59,13 @@ ViewProj=0x0
 MatrixTransposed=0
 
 [Patterns]
+; Signature fallback for missing root RVAs. Patterns run at startup and when you press
+; Resolve signatures; they never override a non-zero [Addresses] or profile value.
+; Format: 48 8B 05 ?? ?? ?? ??   (?? = wildcard)
+; Prefix rip: forces RIP-relative/branch resolution.
+; Prefix direct: uses the match address itself as the RVA (for data signatures).
+Tick=
+LocalPlayer=
+Gamma=
 Level=
 Camera=
