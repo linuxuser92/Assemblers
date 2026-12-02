@@ -207,6 +207,11 @@ namespace
         // values and the current version profile keep precedence.
         s_signatureReport = SignatureResolver::Resolve(s_offsetEditor, true);
 
+        // Every known root RVA gets a signature once, so a future game update can resolve
+        // it again automatically. Existing patterns are never replaced here.
+        const int learned = SignatureResolver::LearnPatterns(s_offsetEditor);
+        if (learned) Log("Signature learn: wrote %d new pattern(s) for known RVAs", learned);
+
         s_offsetEditor.SaveToIni();
         if (s_offsetEditor.HasAnyOffset())
             OffsetProfiles::SaveForCurrentModule(s_offsetEditor);
@@ -983,7 +988,8 @@ namespace
                 Hint("Patterns fill only missing root RVAs. Manual and profile values always "
                      "win. A pattern normally points at a RIP-relative instruction; use "
                      "rip: to force that, or direct: when the match address itself is the "
-                     "RVA. Save & apply persists resolved values and signatures.");
+                     "RVA. Save & apply persists resolved values and signatures, and learns "
+                     "missing signatures for every known root RVA.");
                 ImGui::InputText("Tick pattern", s_offsetEditor.tickPattern,
                                  static_cast<int>(sizeof(s_offsetEditor.tickPattern)));
                 ImGui::InputText("LocalPlayer pattern", s_offsetEditor.localPlayerPattern,

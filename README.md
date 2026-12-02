@@ -282,10 +282,10 @@ address rather than an instruction that references it. Invalid, missing, ambiguo
 patterns are shown in the Offsets status table with a tooltip explaining the failure.
 
 **Learn from current RVAs** finds a unique code reference for each known RVA and writes a
-displacement-wildcarded signature into the empty `[Patterns]` fields. This is how to preserve
-working offsets discovered by Auto-detect as signatures for later launches. Press **Save & apply**
-to persist the learned patterns; patterns and resolved RVAs are stored in the current version
-profile with the other offsets.
+displacement-wildcarded signature into the empty `[Patterns]` fields. **Save & apply** runs the
+same learning automatically, and both Auto-detect and Save & apply persist the result, so working
+offsets are preserved as signatures for later launches. Patterns and resolved RVAs are stored in
+the current version profile with the other offsets.
 
 ### Version profiles
 
