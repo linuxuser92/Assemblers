@@ -254,6 +254,13 @@ All addresses are **RVAs relative to the Minecraft module base** — ASLR is han
 If a value is `0`, that feature is simply disabled. The menu now shows green `OK` / red `MISSING`
 statuses for each requirement, so you can see exactly what is holding a feature back.
 
+**Automatic bootstrap:** when Fly or ESP is enabled and an offset is missing, the render loop
+quietly runs the same conservative detection used by Auto-detect. It finds `EntityPosition`,
+`Level`, `LevelEntityList`, `Camera`, and `ViewProj` without typed coordinates or button clicks,
+fills only empty fields, saves the result, and retries with backoff while you are in a world. Manual
+and profile values are never replaced. The first successful setup also makes the values available
+to the signature resolver.
+
 ### Signature resolver
 
 `[Patterns]` maps a byte signature to each root RVA: `Tick`, `LocalPlayer`, `Gamma`, `Level`, and

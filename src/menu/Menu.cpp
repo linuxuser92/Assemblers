@@ -5,6 +5,7 @@
 #include "Features.h"
 #include "GameHook.h"
 #include "AutoDetect.h"
+#include "DetectScoring.h"
 #include "sdk/Offsets.h"
 #include "sdk/Player.h"
 #include "sdk/SignatureResolver.h"
@@ -201,7 +202,7 @@ namespace
         s_signatureReport = SignatureResolver::Resolve(s_offsetEditor, false);
     }
 
-    void ApplyEditorOffsets()
+    void ApplyEditorOffsets(bool learnPatterns = true)
     {
         // Resolve patterns first. This fills only fields that are still zero, so manual
         // values and the current version profile keep precedence.
@@ -209,8 +210,11 @@ namespace
 
         // Every known root RVA gets a signature once, so a future game update can resolve
         // it again automatically. Existing patterns are never replaced here.
-        const int learned = SignatureResolver::LearnPatterns(s_offsetEditor);
-        if (learned) Log("Signature learn: wrote %d new pattern(s) for known RVAs", learned);
+        if (learnPatterns)
+        {
+            const int learned = SignatureResolver::LearnPatterns(s_offsetEditor);
+            if (learned) Log("Signature learn: wrote %d new pattern(s) for known RVAs", learned);
+        }
 
         s_offsetEditor.SaveToIni();
         if (s_offsetEditor.HasAnyOffset())
@@ -324,6 +328,112 @@ namespace
         ApplyEditorOffsets();
         s_setupStatus = "Fly ready (position mode). Hold Space to climb, Ctrl to descend.";
         NotifyColored(IM_COL32(110, 255, 140, 255), "Fly ready (position mode)");
+    }
+
+    // Fills missing offsets without any menu interaction. Runs from the render loop while
+    // Fly or ESP is enabled. Manual/profile values are never replaced; only zero fields are
+    // filled, and results are validated by the same conservative AutoDetect heuristics.
+    bool BootstrapOffsets(bool wantEsp, bool quiet)
+    {
+        if (!s_offsetEditorLoaded)
+        {
+            ReloadEditorOffsets();
+            s_offsetEditorLoaded = true;
+        }
+
+        uintptr_t player = Bedrock::Player::Local().Address();
+        if (!player) player = s_selectedPlayer;
+        if (!player || !CanRead(reinterpret_cast<const void*>(player), sizeof(Vec3)))
+            return false;
+
+        bool changed = false;
+        Vec3 position{};
+        bool havePosition = s_offsetEditor.entityPosition != 0 &&
+                            Bedrock::ReadValue(player + s_offsetEditor.entityPosition, position) &&
+                            AutoDetectScore::IsPlausiblePlayerPosition(position);
+        if (!havePosition)
+        {
+            uint64_t detected = 0;
+            if (AutoDetect::DetectEntityPositionFromPlayer(player, detected) &&
+                Bedrock::ReadValue(player + detected, position) &&
+                AutoDetectScore::IsPlausiblePlayerPosition(position))
+            {
+                s_offsetEditor.entityPosition = detected;
+                havePosition = true;
+                changed = true;
+                Log("Bootstrap: EntityPosition 0x%llX",
+                    static_cast<unsigned long long>(detected));
+            }
+        }
+
+        if (!havePosition)
+        {
+            Log("Bootstrap: player 0x%llX has no detectable position yet",
+                static_cast<unsigned long long>(player));
+            return changed;
+        }
+
+        bool espChanged = false;
+        if (wantEsp && (!s_offsetEditor.level || !s_offsetEditor.levelEntityList ||
+                        !s_offsetEditor.camera || !s_offsetEditor.viewProj))
+        {
+            AutoDetect::PlayerCandidate candidate{};
+            candidate.rva = s_offsetEditor.localPlayer;
+            candidate.player = player;
+            candidate.position = position;
+
+            AutoDetect::EspDetection detected{};
+            const ImVec2 viewport = g_game.Viewport();
+            AutoDetect::DetectEsp(candidate, viewport.x, viewport.y, detected);
+
+            if (!s_offsetEditor.level && detected.level)
+            {
+                s_offsetEditor.level = detected.level;
+                espChanged = true;
+            }
+            if (!s_offsetEditor.levelEntityList && detected.levelEntityList)
+            {
+                s_offsetEditor.levelEntityList = detected.levelEntityList;
+                s_offsetEditor.entityListStride = detected.entityListStride;
+                espChanged = true;
+            }
+            if (!s_offsetEditor.camera && detected.camera)
+            {
+                s_offsetEditor.camera = detected.camera;
+                espChanged = true;
+            }
+            if (!s_offsetEditor.viewProj && detected.viewProj)
+            {
+                s_offsetEditor.viewProj = detected.viewProj;
+                s_offsetEditor.matrixTransposed = detected.matrixTransposed;
+                espChanged = true;
+            }
+
+            if (espChanged)
+            {
+                changed = true;
+                Log("Bootstrap: Level 0x%llX list 0x%llX stride %d Camera 0x%llX ViewProj 0x%llX",
+                    static_cast<unsigned long long>(s_offsetEditor.level),
+                    static_cast<unsigned long long>(s_offsetEditor.levelEntityList),
+                    s_offsetEditor.entityListStride,
+                    static_cast<unsigned long long>(s_offsetEditor.camera),
+                    static_cast<unsigned long long>(s_offsetEditor.viewProj));
+            }
+        }
+
+        if (changed)
+        {
+            // Learn later on an explicit Save & apply so the automatic path stays quick.
+            ApplyEditorOffsets(false);
+            if (!quiet)
+            {
+                NotifyColored(IM_COL32(110, 255, 140, 255),
+                              "Auto-setup applied%s",
+                              espChanged ? " (Fly + ESP)" : " (Fly)");
+            }
+        }
+
+        return changed;
     }
 
     struct HudLine
@@ -1628,6 +1738,39 @@ void Menu::Draw()
 
     // Retry quietly until the player/world is ready. A fresh launch can otherwise produce an
     // empty scan and waste the one-time prompt.
+    static ULONGLONG lastBootstrapAttempt = 0;
+    static unsigned bootstrapMisses = 0;
+    static uintptr_t bootstrapPlayer = 0;
+    const bool bootstrapEsp = Config::g_settings.espEnabled &&
+        (!s_offsetEditor.entityPosition || !s_offsetEditor.level ||
+         !s_offsetEditor.levelEntityList || !s_offsetEditor.camera ||
+         !s_offsetEditor.viewProj);
+    const bool bootstrapFly = Config::g_settings.fly && !s_offsetEditor.entityPosition;
+    if ((bootstrapEsp || bootstrapFly) && !s_positionSession.active)
+    {
+        const uintptr_t player = Bedrock::Player::Local().Address();
+        if (player && CanRead(reinterpret_cast<const void*>(player), sizeof(Vec3)))
+        {
+            if (player != bootstrapPlayer)
+            {
+                bootstrapPlayer = player;
+                bootstrapMisses = 0;
+                lastBootstrapAttempt = 0;
+            }
+
+            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG delay = 3000ull + 3000ull * (std::min)(bootstrapMisses, 9u);
+            if (!lastBootstrapAttempt || now - lastBootstrapAttempt >= delay)
+            {
+                lastBootstrapAttempt = now;
+                if (BootstrapOffsets(bootstrapEsp, true))
+                    bootstrapMisses = 0;
+                else
+                    ++bootstrapMisses;
+            }
+        }
+    }
+
     static ULONGLONG lastFlySetupRetry = 0;
     if (Config::g_settings.fly && !g_offsets.entityPosition && !s_flyPositionPrompted &&
         !s_positionSession.active)
